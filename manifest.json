@@ -1,0 +1,54 @@
+{
+  "id": "./",
+  "name": "Upasthiti (उपस्थिति) | Shree Swaminarayan Gurukul International School, Bharuch",
+  "short_name": "Upasthiti",
+  "description": "Upasthiti (उपस्थिति) — SmartGuard Multi-Layer Secure Attendance, 40m Geo-Fence, QR + Face Punch, Leave, Kiosk & Payroll PWA for Shree Swaminarayan Gurukul International School, Bharuch.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "en-IN",
+  "dir": "ltr",
+  "categories": ["education", "productivity", "business", "utilities"],
+  "prefer_related_applications": false,
+  "icons": [
+    {
+      "src": "icons/gurukul-emblem.png",
+      "sizes": "554x554",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/gurukul-emblem.png",
+      "sizes": "554x554",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Admin Command Center",
+      "short_name": "Admin",
+      "description": "Sign in directly to the Admin Command Center",
+      "url": "./index.html?mode=admin",
+      "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Shared Kiosk Terminal",
+      "short_name": "Kiosk",
+      "description": "Launch Shared Attendance Kiosk Mode",
+      "url": "./index.html?mode=kiosk",
+      "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Staff Portal",
+      "short_name": "Staff",
+      "description": "Open Employee Attendance & Leave Portal",
+      "url": "./index.html?mode=staff",
+      "icons": [{ "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    }
+  ]
+}

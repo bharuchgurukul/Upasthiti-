@@ -1,0 +1,3949 @@
+/**
+ * ==========================================================================
+ * SHREE SWAMINARAYAN GURUKUL INTERNATIONAL SCHOOL • BHARUCH
+ * Gurukul Attendo — Z+ Hardened Multi-Layer Admin Command Center (admin.js)
+ * ==========================================================================
+ * Architecture:
+ *  - 8 Main Modules with 27 Multi-Layer Sub-Tabs
+ *  - Interactive Full-Year (12-Month) & Monthly Attendance Calendar Archive
+ *  - Multi-Year Historical Data Explorer (Current + Past Years)
+ *  - Payroll-Ready Attendance Matrix, Late/Half-Day/OT/Working-Hours Engine
+ *  - Z+ Client Security: XSS Escaping, Safe URLs, Delegated Events,
+ *    CSV Formula Shield, Idle Auto-Lock, 2-Step PIN Confirmation,
+ *    Weak PIN Scanner, GPS/Selfie/Rapid-Punch Anomaly Detection
+ * ==========================================================================
+ */
+
+(function (global) {
+  "use strict";
+
+  // ------------------------------------------------------------------------
+  // 0. CENTRAL STATE & SECURITY CONFIGURATION
+  // ------------------------------------------------------------------------
+  const ADMIN_STATE = {
+    layers: {
+      dash: "pulse",        // pulse | live | dept | calendar
+      approvals: "leaves",  // leaves | missed | ot | insights
+      staff: "directory",   // directory | form | quotas | security
+      broadcast: "compose", // compose | history | templates
+      features: "toggles",  // toggles | shifts | security
+      holidays: "manage",   // manage | timeline | presets
+      reports: "monthly",   // monthly | annual | punctuality | exports
+      settings: "posture"   // posture | geofence | audit
+    },
+    dashFilter: { query: "", dept: "ALL", type: "ALL", alertsOnly: false },
+    calendar: {
+      year: new Date().getFullYear(),
+      month: new Date().getMonth() + 1, // 1..12
+      empCode: "ALL",
+      selectedDate: ""
+    },
+    approvalTab: "PENDING",
+    approvalQuery: "",
+    staffQuery: "",
+    staffDept: "ALL",
+    staffStatus: "ALL",
+    photoPreviewUrl: "",
+    historyQuery: "",
+    historyPriority: "ALL",
+    holidayYear: new Date().getFullYear(),
+    reportYear: new Date().getFullYear(),
+    reportMonth: new Date().getMonth() + 1, // 1..12 or 0 for Full Year
+    reportDept: "ALL",
+    reportQuery: "",
+    auditQuery: "",
+    auditFilter: "ALL",
+    moveDate: "",
+    moveQuery: "",
+    autoRefreshTimer: null,
+    autoRefreshEnabled: false,
+    idleTimer: null,
+    isLocked: false,
+    stylesInjected: false,
+    localAudits: []
+  };
+
+  const WEAK_PINS = new Set([
+    "0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999",
+    "1234", "4321", "1122", "1212", "2580", "0852", "123456", "000000", "111111"
+  ]);
+
+  const MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+  // ------------------------------------------------------------------------
+  // 0.1 CORE SANITIZATION, DATE, TIME & GEO HELPERS
+  // ------------------------------------------------------------------------
+  function esc(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function safeUrl(url) {
+    const s = String(url || "").trim();
+    if (!s) return "";
+    return /^(https?:\/\/|data:image\/(png|jpeg|jpg|webp|gif);base64,)/i.test(s) ? s : "";
+  }
+
+  function cloud() {
+    if (!global.CLOUD) global.CLOUD = {};
+    return global.CLOUD;
+  }
+
+  function getSettings() {
+    const c = cloud();
+    if (!c.settings) c.settings = {};
+    return c.settings;
+  }
+
+  function todayStr() {
+    if (typeof global.getTodayDateStr === "function") return global.getTodayDateStr();
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function normDate(val) {
+    if (typeof global.normDateSafe === "function") return global.normDateSafe(val);
+    const s = String(val || "").replace(/^'/, "").trim();
+    if (!s) return "";
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${String(dmy[2]).padStart(2, "0")}-${String(dmy[1]).padStart(2, "0")}`;
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function renderTimingBadge(timeStr, typeStr) {
+    if (typeof global.getLateEarlyBadgeInfo !== "function") return "";
+    const info = global.getLateEarlyBadgeInfo(timeStr, typeStr);
+    if (!info) return "";
+    const cls =
+      info.status === "LATE" ? "adm-badge-danger"
+      : info.status === "EARLY_EXIT" ? "adm-badge-warn"
+      : "adm-badge-ok";
+    return `<span class="${cls}">${esc(info.symbol)} ${esc(info.label)}</span>`;
+  }
+
+  function formatWorkHrsText(mins) {
+    if (!mins || mins <= 0) return "-";
+    const h = Math.floor(mins / 60);
+    const m = Math.round(mins % 60);
+    return h > 0 ? `${h}h ${m}m` : `${m}m`;
+  }
+
+  function getEmpDayWorkMins(logsForDay, empCode) {
+    const code = String(empCode || "").toUpperCase();
+    const empLogs = (logsForDay || []).filter(r => String(r.Emp_Code || "").toUpperCase() === code);
+    return computeWorkMinutesForLogs(empLogs);
+  }
+
+  function ymStr(year, month) {
+    return `${year}-${String(month).padStart(2, "0")}`;
+  }
+
+  function uniqueKey(prefix) {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function parseMinutesFromTimeStr(timeStr) {
+    const s = String(timeStr || "").trim().toUpperCase();
+    if (!s) return null;
+    const match = s.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
+    if (!match) return null;
+    let h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    const ampm = match[3] ? match[3].toUpperCase() : "";
+    if (ampm === "PM" && h < 12) h += 12;
+    if (ampm === "AM" && h === 12) h = 0;
+    if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+    return h * 60 + m;
+  }
+
+  function haversineMeters(lat1, lng1, lat2, lng2) {
+    const toRad = deg => (deg * Math.PI) / 180;
+    const R = 6371000;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  }
+
+  function getAvailableYears() {
+    const years = new Set([new Date().getFullYear(), new Date().getFullYear() - 1]);
+    const collect = (arr, getter) => {
+      (arr || []).forEach(item => {
+        const d = normDate(getter(item));
+        if (d) years.add(Number(d.slice(0, 4)));
+      });
+    };
+    collect(cloud().attendance, r => r.Date);
+    collect(cloud().leaves, l => l.From_Date || l.From);
+    collect(cloud().holidays, h => h.Date);
+    return Array.from(years).filter(y => !Number.isNaN(y) && y > 2000).sort((a, b) => b - a);
+  }
+
+  function getDepartments() {
+    return Array.from(
+      new Set((cloud().employees || []).map(e => String(e.Department || "").trim()).filter(Boolean))
+    ).sort();
+  }
+
+  function findEmployeeSafe(code) {
+    if (typeof global.findEmployee === "function") return global.findEmployee(code);
+    const target = String(code || "").trim().toUpperCase();
+    return (cloud().employees || []).find(e => String(e.Emp_Code || "").trim().toUpperCase() === target) || null;
+  }
+
+  function notifyToast(msg) {
+    if (typeof global.showToastMessage === "function") global.showToastMessage(msg);
+  }
+
+  function notifyPopup(title, html) {
+    if (typeof global.showPopup === "function") {
+      global.showPopup(title, html);
+    } else {
+      alert(title.replace(/<[^>]*>/g, "") + "\n" + html.replace(/<[^>]*>/g, ""));
+    }
+  }
+
+  async function safePostCloud(payload, reqKey) {
+    if (typeof global.postCloud !== "function") return { ok: false, error: "postCloud API is unavailable" };
+    try {
+      return await global.postCloud(payload, reqKey);
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : "Network error" };
+    }
+  }
+
+  function restoreInputFocus(id) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.focus();
+      if (typeof el.setSelectionRange === "function") {
+        const len = el.value.length;
+        el.setSelectionRange(len, len);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 0.2 Z+ SECURITY ENGINE (ROLE GUARD, IDLE LOCK, 2-STEP PIN, AUDIT)
+  // ------------------------------------------------------------------------
+  function getCurrentAdminUser() {
+    if (global.CURRENT_USER && typeof global.CURRENT_USER === "object") return global.CURRENT_USER;
+    const c = cloud();
+    if (c.currentUser && typeof c.currentUser === "object") return c.currentUser;
+    try {
+      const raw =
+        localStorage.getItem("gurukul_user") ||
+        localStorage.getItem("attendo_user") ||
+        sessionStorage.getItem("gurukul_user");
+      if (raw) return JSON.parse(raw);
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return null;
+  }
+
+  function hasAdminAccess() {
+    if (global.CURRENT_ROLE) {
+      return String(global.CURRENT_ROLE).toUpperCase() === "ADMIN";
+    }
+    const user = getCurrentAdminUser();
+    if (!user) return true;
+    return String(user.Role || user.role || "Admin").toLowerCase() === "admin";
+  }
+
+  function getAdminPinForLock() {
+    const user = getCurrentAdminUser();
+    if (user && user.PIN) return String(user.PIN);
+    const admins = getAdminsWithKnownPin();
+    if (admins.length === 1) return String(admins[0].PIN);
+    return "";
+  }
+
+  function getAdminsWithKnownPin() {
+    return (cloud().employees || []).filter(
+      e =>
+        String(e.Role || "").toLowerCase() === "admin" &&
+        String(e.Status || "Active").toLowerCase() === "active" &&
+        String(e.PIN || "").trim() !== ""
+    );
+  }
+
+  function hasVerifiableAdminPin() {
+    return Boolean(getAdminPinForLock() || getAdminsWithKnownPin().length > 0);
+  }
+
+  function verifyAdminPinInput(enteredPin) {
+    const pin = String(enteredPin || "").trim();
+    if (!pin) return false;
+    const exactPin = getAdminPinForLock();
+    if (exactPin) return pin === exactPin;
+    return getAdminsWithKnownPin().some(e => String(e.PIN || "") === pin);
+  }
+
+  function logLocalAudit(action, details) {
+    const user = getCurrentAdminUser();
+    const actor = (user && (user.Emp_Code || user.Full_Name)) || "ADMIN";
+    const entry = {
+      Timestamp: new Date().toLocaleString("en-IN"),
+      User: actor,
+      Action: action,
+      Details: details
+    };
+    ADMIN_STATE.localAudits.push(entry);
+    if (!Array.isArray(cloud().auditLogs)) cloud().auditLogs = [];
+    cloud().auditLogs.push(entry);
+  }
+
+  function injectAdminStyles() {
+    if (ADMIN_STATE.stylesInjected || document.getElementById("adm-zplus-styles")) {
+      ADMIN_STATE.stylesInjected = true;
+      return;
+    }
+    const style = document.createElement("style");
+    style.id = "adm-zplus-styles";
+    style.textContent = `
+      .adm-layer-bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;padding:6px;background:#f1f5f9;border-radius:12px;border:1px solid var(--border,#e2e8f0);}
+      .adm-layer-btn{padding:7px 13px;border-radius:8px;border:none;background:transparent;cursor:pointer;font-size:.79rem;font-weight:700;color:#475569;transition:all .15s ease;}
+      .adm-layer-btn:hover{background:#e2e8f0;color:#0f172a;}
+      .adm-layer-btn.active{background:var(--navy,#0f172a);color:#fff;box-shadow:0 2px 6px rgba(15,23,42,.2);}
+      .adm-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;}
+      .adm-toolbar input,.adm-toolbar select{margin:0;flex:1;min-width:135px;}
+      .adm-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;}
+      .adm-tab{padding:6px 12px;border-radius:999px;border:1px solid var(--border,#cbd5e1);background:#fff;cursor:pointer;font-size:.76rem;font-weight:700;color:var(--navy,#0f172a);}
+      .adm-tab.active{background:var(--navy,#0f172a);color:#fff;border-color:var(--navy,#0f172a);}
+      .adm-prog-wrap{background:#e2e8f0;border-radius:999px;height:8px;overflow:hidden;margin-top:4px;}
+      .adm-prog-bar{height:100%;background:var(--green,#16a34a);transition:width .3s ease;}
+      .adm-sec-banner{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:10px 14px;border-radius:10px;background:#f8fafc;border:1px solid var(--border,#e2e8f0);margin-bottom:14px;}
+      .adm-lock-overlay{position:fixed;inset:0;background:rgba(15,23,42,.92);backdrop-filter:blur(8px);z-index:99999;display:flex;align-items:center;justify-content:center;padding:16px;}
+      .adm-lock-card{background:#fff;color:#0f172a;border-radius:16px;padding:24px;max-width:380px;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.35);text-align:center;}
+      .adm-modal-overlay{position:fixed;inset:0;background:rgba(15,23,42,.65);backdrop-filter:blur(4px);z-index:99998;display:flex;align-items:center;justify-content:center;padding:16px;}
+      .adm-modal-card{background:#fff;color:#0f172a;border-radius:14px;padding:20px;max-width:440px;width:100%;box-shadow:0 16px 40px rgba(0,0,0,.25);}
+      .adm-badge-warn{background:#fef3c7;color:#92400e;padding:2px 7px;border-radius:6px;font-size:.7rem;font-weight:700;display:inline-block;margin:1px;}
+      .adm-badge-danger{background:#fee2e2;color:#991b1b;padding:2px 7px;border-radius:6px;font-size:.7rem;font-weight:700;display:inline-block;margin:1px;}
+      .adm-badge-ok{background:#dcfce7;color:#166534;padding:2px 7px;border-radius:6px;font-size:.7rem;font-weight:700;display:inline-block;margin:1px;}
+      .adm-cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;margin-top:8px;}
+      .adm-cal-head{text-align:center;font-size:.72rem;font-weight:800;color:#64748b;padding:4px 0;}
+      .adm-cal-cell{border:1px solid #e2e8f0;border-radius:9px;padding:6px;min-height:66px;background:#fff;cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;transition:transform .12s ease,border-color .12s ease;}
+      .adm-cal-cell:hover{transform:translateY(-1px);border-color:#0f172a;}
+      .adm-cal-cell.selected{outline:2px solid #2563eb;border-color:#2563eb;}
+      .adm-cal-empty{background:#f8fafc;border:1px dashed #e2e8f0;cursor:default;}
+      .adm-cal-empty:hover{transform:none;border-color:#e2e8f0;}
+      .adm-year-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;}
+      .adm-mini-cal{border:1px solid #e2e8f0;border-radius:10px;padding:10px;background:#fff;cursor:pointer;}
+      .adm-mini-cal:hover{border-color:#2563eb;box-shadow:0 4px 12px rgba(37,99,235,.08);}
+      .adm-mini-dots{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-top:6px;}
+      .adm-dot{height:12px;border-radius:3px;font-size:.55rem;display:flex;align-items:center;justify-content:center;font-weight:700;}
+      .st-P{background:#dcfce7;color:#166534;}
+      .st-L{background:#ffedd5;color:#9a3412;}
+      .st-HD{background:#fef9c3;color:#854d0e;}
+      .st-LV{background:#dbeafe;color:#1e40af;}
+      .st-H{background:#f3e8ff;color:#6b21a8;}
+      .st-A{background:#fee2e2;color:#991b1b;}
+      .st-W{background:#f1f5f9;color:#64748b;}
+      .st-F{background:#f8fafc;color:#94a3b8;}
+      .adm-legend{display:flex;flex-wrap:wrap;gap:8px;font-size:.72rem;margin:8px 0;}
+      .adm-legend span{padding:2px 8px;border-radius:999px;font-weight:700;}
+      .adm-kpi-click{cursor:pointer;position:relative;}
+      .adm-kpi-click:hover{transform:translateY(-3px);box-shadow:0 10px 24px rgba(15,23,42,.12);}
+      .adm-kpi-hint{font-size:.68rem;color:#2563eb;font-weight:700;margin-top:5px;}
+      .adm-modal-wide{max-width:760px;max-height:86vh;display:flex;flex-direction:column;}
+      .adm-modal-scroll{overflow-y:auto;margin-top:8px;flex:1;}
+    `;
+    document.head.appendChild(style);
+    ADMIN_STATE.stylesInjected = true;
+  }
+
+  function renderLayerBar(moduleKey, items) {
+    const active = ADMIN_STATE.layers[moduleKey];
+    return `
+      <div class="adm-layer-bar">
+        ${items
+          .map(
+            it =>
+              `<button class="adm-layer-btn ${active === it.id ? "active" : ""}" data-set-layer="${esc(moduleKey)}:${esc(it.id)}">${esc(it.label)}</button>`
+          )
+          .join("")}
+      </div>
+    `;
+  }
+
+  function resetIdleTimer() {
+    if (ADMIN_STATE.idleTimer) {
+      clearTimeout(ADMIN_STATE.idleTimer);
+      ADMIN_STATE.idleTimer = null;
+    }
+    const mins = Number(getSettings().AUTO_LOCK_MINS ?? 10);
+    if (!mins || mins <= 0 || ADMIN_STATE.isLocked) return;
+    ADMIN_STATE.idleTimer = setTimeout(() => {
+      lockAdminPortal(`Automatic lock after ${mins} minutes of inactivity`);
+    }, mins * 60 * 1000);
+  }
+
+  function setupIdleMonitor() {
+    if (global.__admIdleBound) return;
+    global.__admIdleBound = true;
+    ["click", "keydown", "mousemove", "touchstart"].forEach(evt => {
+      document.addEventListener(evt, resetIdleTimer, { passive: true });
+    });
+    resetIdleTimer();
+  }
+
+  function lockAdminPortal(reason) {
+    if (ADMIN_STATE.isLocked) return;
+    ADMIN_STATE.isLocked = true;
+    logLocalAudit("ADMIN_LOCKED", reason || "Manual lock");
+    const existing = document.getElementById("admLockOverlay");
+    if (existing) existing.remove();
+
+    const overlay = document.createElement("div");
+    overlay.id = "admLockOverlay";
+    overlay.className = "adm-lock-overlay";
+    overlay.innerHTML = `
+      <div class="adm-lock-card">
+        <div style="font-size:2.3rem;margin-bottom:6px;">🔐</div>
+        <h3 style="margin:0 0 6px;">Admin Session Locked</h3>
+        <p style="font-size:0.82rem;color:#64748b;margin:0 0 14px;">${esc(reason || "SmartGuard Session Lock Active")}</p>
+        <input id="admUnlockPin" type="password" inputmode="numeric" maxlength="8" placeholder="Enter Admin PIN" style="text-align:center;font-size:1.05rem;letter-spacing:3px;margin-bottom:10px;">
+        <div id="admUnlockErr" style="color:#dc2626;font-size:0.78rem;min-height:18px;margin-bottom:8px;"></div>
+        <button id="admUnlockBtn" class="btn btn-primary btn-block">🔓 Unlock Command Center</button>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const input = document.getElementById("admUnlockPin");
+    const errEl = document.getElementById("admUnlockErr");
+    const btn = document.getElementById("admUnlockBtn");
+
+    const attemptUnlock = () => {
+      const val = input.value.trim();
+      if (!hasVerifiableAdminPin()) {
+        if (!val) {
+          errEl.textContent = "Please enter your PIN to unlock.";
+          return;
+        }
+      } else if (!verifyAdminPinInput(val)) {
+        errEl.textContent = "❌ Invalid Admin PIN.";
+        logLocalAudit("UNLOCK_FAILED", "Invalid Admin PIN attempt");
+        input.value = "";
+        input.focus();
+        return;
+      }
+      ADMIN_STATE.isLocked = false;
+      overlay.remove();
+      logLocalAudit("ADMIN_UNLOCKED", "Session unlocked");
+      resetIdleTimer();
+    };
+
+    btn.addEventListener("click", attemptUnlock);
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter") attemptUnlock();
+    });
+    setTimeout(() => input.focus(), 50);
+  }
+
+  function confirmCriticalAction(title, message, requirePin) {
+    const enforceConfirm = getSettings().REQUIRE_ADMIN_CONFIRM !== "OFF";
+    if (!enforceConfirm && !requirePin) return Promise.resolve(true);
+
+    return new Promise(resolve => {
+      const modal = document.createElement("div");
+      modal.className = "adm-modal-overlay";
+      const needPin = Boolean(requirePin && hasVerifiableAdminPin());
+      modal.innerHTML = `
+        <div class="adm-modal-card">
+          <h3 style="margin:0 0 8px;font-size:1.02rem;">🛡️ ${esc(title)}</h3>
+          <p style="font-size:0.84rem;color:#475569;margin:0 0 12px;">${esc(message)}</p>
+          ${needPin ? `<label style="font-size:0.78rem;">Confirm with Admin PIN</label><input id="admCritPin" type="password" inputmode="numeric" maxlength="8" placeholder="Admin PIN" style="margin-bottom:8px;">` : ""}
+          <div id="admCritErr" style="color:#dc2626;font-size:0.76rem;min-height:16px;margin-bottom:8px;"></div>
+          <div class="row-2">
+            <button id="admCritCancel" class="btn btn-outline">Cancel</button>
+            <button id="admCritOk" class="btn btn-danger">Confirm Action</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(modal);
+
+      const close = ok => {
+        modal.remove();
+        resolve(ok);
+      };
+
+      modal.querySelector("#admCritCancel").addEventListener("click", () => close(false));
+      modal.querySelector("#admCritOk").addEventListener("click", () => {
+        if (needPin) {
+          const pinVal = modal.querySelector("#admCritPin").value;
+          if (!verifyAdminPinInput(pinVal)) {
+            modal.querySelector("#admCritErr").textContent = "❌ Incorrect Admin PIN.";
+            logLocalAudit("CRITICAL_PIN_FAILED", title);
+            return;
+          }
+        }
+        close(true);
+      });
+    });
+  }
+
+  function openKpiDrilldownModal(kpiType, ctx) {
+    const existing = document.getElementById("admKpiModal");
+    if (existing) existing.remove();
+
+    let title = "KPI Details";
+    let rows = [];
+    let columns = [];
+    let jumpBtn = null;
+
+    if (kpiType === "active") {
+      title = `👥 Total Active Staff (${ctx.activeEmps.length})`;
+      columns = ["Code", "Name", "Department", "Role", "Mobile"];
+      rows = ctx.activeEmps.map(e => ({
+        search: `${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""} ${e.Mobile || ""}`,
+        cells: [
+          `<strong>${esc(e.Emp_Code || "-")}</strong>`,
+          esc(e.Full_Name || "-"),
+          esc(e.Department || "-"),
+          `<span class="pill pill-blue">${esc(e.Role || "Staff")}</span>`,
+          esc(e.Mobile || "-")
+        ]
+      }));
+      jumpBtn = { label: "Open Staff Directory →", action: "jump-staff" };
+    } else if (kpiType === "present") {
+      title = `✅ Present Today (${ctx.presentEmps.length})`;
+      columns = ["Code", "Name", "Department", "Punch Time(s)", "Latest"];
+      rows = ctx.presentEmps.map(p => ({
+        search: `${p.code} ${p.name} ${p.dept}`,
+        cells: [
+          `<strong>${esc(p.code)}</strong>`,
+          esc(p.name),
+          esc(p.dept),
+          esc(p.time),
+          `<span class="pill ${String(p.status).toUpperCase().includes("IN") ? "pill-green" : "pill-amber"}">${esc(p.status)}</span>`
+        ]
+      }));
+      jumpBtn = { label: "Open Punch Feed →", action: "jump-feed" };
+    } else if (kpiType === "leave") {
+      title = `🏖️ On Approved Leave Today (${ctx.onLeaveToday.length})`;
+      columns = ["Code", "Name", "Department", "Leave Type", "Dates"];
+      rows = ctx.onLeaveToday.map(e => {
+        const lv = ctx.idxData.leaveByDateEmp.get(`${ctx.today}|${String(e.Emp_Code || "").toUpperCase()}`) || {};
+        return {
+          search: `${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""}`,
+          cells: [
+            `<strong>${esc(e.Emp_Code)}</strong>`,
+            esc(e.Full_Name || "-"),
+            esc(e.Department || "-"),
+            `<span class="pill pill-blue">${esc(lv.Type || lv.Leave_Type || "Leave")}</span>`,
+            `${esc(lv.From_Date || lv.From || ctx.today)} → ${esc(lv.To_Date || lv.To || ctx.today)}`
+          ]
+        };
+      });
+      jumpBtn = { label: "Open Approvals →", action: "jump-leaves" };
+    } else if (kpiType === "late") {
+      title = `⏰ Late Arrivals Today (${ctx.lateLogs.length})`;
+      columns = ["Code", "Name", "Department", "IN Time", "Photo"];
+      rows = ctx.lateLogs.map(r => {
+        const pUrl = safeUrl(r.Photo_URL);
+        return {
+          search: `${r.Emp_Code || ""} ${r.Full_Name || r.Emp_Name || ""} ${r.Department || ""}`,
+          cells: [
+            `<strong>${esc(r.Emp_Code || "-")}</strong>`,
+            esc(r.Full_Name || r.Emp_Name || "-"),
+            esc(r.Department || "-"),
+            `<span class="adm-badge-warn">${esc(r.Time || "-")}</span>`,
+            pUrl ? `<button class="btn btn-outline btn-sm" data-kpi-photo="${esc(pUrl)}">View</button>` : "-"
+          ]
+        };
+      });
+      jumpBtn = { label: "Filter Punch Feed →", action: "jump-feed" };
+    } else if (kpiType === "oncampus") {
+      title = `🏫 Active On Campus — No OUT Yet (${ctx.onCampusEmps.length})`;
+      columns = ["Code", "Name", "Department", "IN Time", "GPS Dist."];
+      rows = ctx.onCampusEmps.map(p => ({
+        search: `${p.code} ${p.name} ${p.dept}`,
+        cells: [
+          `<strong>${esc(p.code)}</strong>`,
+          esc(p.name),
+          esc(p.dept),
+          `<strong>${esc(p.time)}</strong>`,
+          p.dist !== undefined && p.dist !== "" && p.dist !== "OK" ? `${esc(p.dist)}m` : "OK"
+        ]
+      }));
+    } else if (kpiType === "gps") {
+      title = `🚨 GPS Range Alerts Today (${ctx.alertLogs.length})`;
+      columns = ["Code", "Name", "Type", "Time", "Distance", "Photo"];
+      rows = ctx.alertLogs.map(r => {
+        const pUrl = safeUrl(r.Photo_URL);
+        const dist = r.GPS_Dist_m ?? r.Distance;
+        return {
+          search: `${r.Emp_Code || ""} ${r.Full_Name || r.Emp_Name || ""}`,
+          cells: [
+            `<strong>${esc(r.Emp_Code || "-")}</strong>`,
+            esc(r.Full_Name || r.Emp_Name || "-"),
+            esc(r.Type || r.Action || "-"),
+            esc(r.Time || "-"),
+            `<span class="adm-badge-danger">${esc(dist ?? "-")}m</span>`,
+            pUrl ? `<button class="btn btn-outline btn-sm" data-kpi-photo="${esc(pUrl)}">View</button>` : "-"
+          ]
+        };
+      });
+      jumpBtn = { label: "Filter Alerts in Feed →", action: "jump-alerts" };
+    }
+
+    const modal = document.createElement("div");
+    modal.id = "admKpiModal";
+    modal.className = "adm-modal-overlay";
+    modal.innerHTML = `
+      <div class="adm-modal-card adm-modal-wide">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #e2e8f0;padding-bottom:10px;">
+          <h3 style="margin:0;font-size:1.05rem;">${esc(title)}</h3>
+          <button type="button" class="btn btn-outline btn-sm" id="kpiModalCloseTop">✖</button>
+        </div>
+        <div style="margin-top:10px;">
+          <input id="kpiModalSearch" placeholder="🔍 Filter list by code, name or department..." style="margin-bottom:6px;">
+        </div>
+        <div class="adm-modal-scroll" id="kpiModalBody"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid #e2e8f0;flex-wrap:wrap;">
+          ${jumpBtn ? `<button type="button" class="btn btn-primary btn-sm" id="kpiModalJumpBtn">${esc(jumpBtn.label)}</button>` : ""}
+          <button type="button" class="btn btn-outline btn-sm" id="kpiModalCloseBtn">Close</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    const renderModalTable = query => {
+      const q = String(query || "").trim().toLowerCase();
+      const filtered = q ? rows.filter(r => r.search.toLowerCase().includes(q)) : rows;
+      const bodyEl = document.getElementById("kpiModalBody");
+      if (!bodyEl) return;
+      if (filtered.length === 0) {
+        bodyEl.innerHTML = `<p style="color:#64748b;font-size:0.84rem;padding:12px 0;">No matching records found.</p>`;
+        return;
+      }
+      bodyEl.innerHTML = `
+        <div class="table-wrap">
+          <table style="min-width:100%;">
+            <thead><tr>${columns.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+            <tbody>${filtered.map(r => `<tr>${r.cells.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody>
+          </table>
+        </div>
+      `;
+    };
+
+    renderModalTable("");
+
+    const close = () => modal.remove();
+    modal.addEventListener("click", ev => {
+      if (ev.target === modal) close();
+      const photoBtn = ev.target.closest("[data-kpi-photo]");
+      if (photoBtn && typeof global.viewPhoto === "function") {
+        const u = safeUrl(photoBtn.getAttribute("data-kpi-photo"));
+        if (u) global.viewPhoto(u);
+      }
+    });
+    modal.querySelector("#kpiModalCloseTop").addEventListener("click", close);
+    modal.querySelector("#kpiModalCloseBtn").addEventListener("click", close);
+    modal.querySelector("#kpiModalSearch").addEventListener("input", ev => renderModalTable(ev.target.value));
+
+    const jBtn = modal.querySelector("#kpiModalJumpBtn");
+    if (jBtn && jumpBtn) {
+      jBtn.addEventListener("click", () => {
+        close();
+        if (jumpBtn.action === "jump-staff") {
+          ADMIN_STATE.layers.staff = "directory";
+          renderAdmStaff();
+          if (typeof global.showPage === "function") global.showPage("adm-staff");
+        } else if (jumpBtn.action === "jump-feed") {
+          ADMIN_STATE.layers.dash = "live";
+          ADMIN_STATE.dashFilter.alertsOnly = false;
+          renderAdmDashboard();
+        } else if (jumpBtn.action === "jump-alerts") {
+          ADMIN_STATE.layers.dash = "live";
+          ADMIN_STATE.dashFilter.alertsOnly = true;
+          renderAdmDashboard();
+        } else if (jumpBtn.action === "jump-leaves") {
+          ADMIN_STATE.layers.approvals = "leaves";
+          ADMIN_STATE.approvalTab = "APPROVED";
+          renderAdmApprovals();
+          if (typeof global.showPage === "function") global.showPage("adm-approvals");
+        }
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 0.3 ATTENDANCE CALCULATION, ANOMALIES & CALENDAR ENGINE
+  // ------------------------------------------------------------------------
+  function isPunchLate(row) {
+    const type = String(row.Type || row.Action || "").toUpperCase();
+    if (!type.includes("IN")) return false;
+    const s = getSettings();
+    const cutoffMins = parseMinutesFromTimeStr(s.LATE_CUTOFF_TIME || "08:00");
+    const grace = Number(s.GRACE_MINS || 0);
+    const punchMins = parseMinutesFromTimeStr(row.Time);
+    if (cutoffMins === null || punchMins === null) return false;
+    return punchMins > cutoffMins + grace;
+  }
+
+  function getPunchFlags(row, allDayLogs) {
+    const flags = [];
+    const s = getSettings();
+    const maxRadius = Number(s.GPS_RADIUS || 40);
+    const dist = parseFloat(row.GPS_Dist_m ?? row.Distance ?? "");
+    if (!Number.isNaN(dist) && s.GPS_RULE !== "OFF" && dist > maxRadius) {
+      flags.push({ label: `Outside GPS (${Math.round(dist)}m > ${maxRadius}m)`, level: "danger" });
+    }
+    if (s.SELFIE_RULE !== "OFF" && !safeUrl(row.Photo_URL)) {
+      flags.push({ label: "Missing Selfie", level: "warn" });
+    }
+    if (isPunchLate(row)) {
+      flags.push({ label: "Late IN", level: "warn" });
+    }
+    // Rapid duplicate punch check
+    const cooldown = Number(s.PUNCH_COOLDOWN_MINS || 2);
+    if (Array.isArray(allDayLogs) && cooldown > 0) {
+      const m1 = parseMinutesFromTimeStr(row.Time);
+      const code = String(row.Emp_Code || "").toUpperCase();
+      if (m1 !== null) {
+        const dup = allDayLogs.some(
+          other =>
+            other !== row &&
+            String(other.Emp_Code || "").toUpperCase() === code &&
+            Math.abs((parseMinutesFromTimeStr(other.Time) ?? -999) - m1) <= cooldown
+        );
+        if (dup) flags.push({ label: "Rapid Punch", level: "warn" });
+      }
+    }
+    return flags;
+  }
+
+  function calcLeaveDays(fromStr, toStr) {
+    const f = normDate(fromStr);
+    const t = normDate(toStr || fromStr);
+    if (!f) return 1;
+    const d1 = new Date(f);
+    const d2 = new Date(t || f);
+    if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) return 1;
+    return Math.max(1, Math.round((d2 - d1) / 86400000) + 1);
+  }
+
+  function isWeekendDate(dateStr) {
+    const d = new Date(dateStr + "T00:00:00");
+    if (Number.isNaN(d.getTime())) return false;
+    const day = d.getDay();
+    const rule = getSettings().WEEKEND_RULE || "SUN";
+    if (rule === "SAT_SUN") return day === 0 || day === 6;
+    if (rule === "ALT_SAT") {
+      if (day === 0) return true;
+      if (day === 6) {
+        const weekNum = Math.ceil(d.getDate() / 7);
+        return weekNum === 2 || weekNum === 4;
+      }
+      return false;
+    }
+    return day === 0;
+  }
+
+  function computeWorkMinutesForLogs(dayLogs) {
+    const ins = dayLogs
+      .filter(r => String(r.Type || r.Action || "").toUpperCase().includes("IN"))
+      .map(r => parseMinutesFromTimeStr(r.Time))
+      .filter(v => v !== null)
+      .sort((a, b) => a - b);
+    const outs = dayLogs
+      .filter(r => String(r.Type || r.Action || "").toUpperCase().includes("OUT"))
+      .map(r => parseMinutesFromTimeStr(r.Time))
+      .filter(v => v !== null)
+      .sort((a, b) => a - b);
+    if (ins.length === 0 || outs.length === 0) return 0;
+    const diff = outs[outs.length - 1] - ins[0];
+    return diff > 0 ? diff : 0;
+  }
+
+  function buildDayIndex() {
+    const holidayMap = new Map();
+    (cloud().holidays || []).forEach(h => {
+      const d = normDate(h.Date);
+      if (d) holidayMap.set(d, h.Title || h.Name || "Holiday");
+    });
+
+    const attByDateEmp = new Map();
+    (cloud().attendance || []).forEach(r => {
+      const d = normDate(r.Date);
+      const c = String(r.Emp_Code || "").toUpperCase();
+      if (!d || !c) return;
+      const key = `${d}|${c}`;
+      if (!attByDateEmp.has(key)) attByDateEmp.set(key, []);
+      attByDateEmp.get(key).push(r);
+    });
+
+    const leaveByDateEmp = new Map();
+    (cloud().leaves || []).forEach(l => {
+      if (String(l.Status || "").toUpperCase() !== "APPROVED") return;
+      const f = normDate(l.From_Date || l.From);
+      const t = normDate(l.To_Date || l.To || f);
+      const c = String(l.Emp_Code || "").toUpperCase();
+      if (!f || !c) return;
+      const cur = new Date(f + "T00:00:00");
+      const end = new Date((t || f) + "T00:00:00");
+      let guard = 0;
+      while (cur <= end && guard < 90) {
+        const ds = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+        leaveByDateEmp.set(`${ds}|${c}`, l);
+        cur.setDate(cur.getDate() + 1);
+        guard++;
+      }
+    });
+
+    return { holidayMap, attByDateEmp, leaveByDateEmp };
+  }
+
+  function getEmployeeDayStatus(dateStr, empCode, idxData) {
+    const today = todayStr();
+    const code = String(empCode || "").toUpperCase();
+    const key = `${dateStr}|${code}`;
+    const logs = idxData.attByDateEmp.get(key) || [];
+    const halfDayHrs = Number(getSettings().HALF_DAY_HOURS || 4);
+
+    if (logs.length > 0) {
+      const workMins = computeWorkMinutesForLogs(logs);
+      const hasOut = logs.some(r => String(r.Type || r.Action || "").toUpperCase().includes("OUT"));
+      const late = logs.some(isPunchLate);
+      if (hasOut && workMins > 0 && workMins < halfDayHrs * 60) {
+        return { code: "HD", label: "Half Day", logs, workMins };
+      }
+      if (late) return { code: "L", label: "Late", logs, workMins };
+      return { code: "P", label: "Present", logs, workMins };
+    }
+    if (idxData.holidayMap.has(dateStr)) {
+      return { code: "H", label: idxData.holidayMap.get(dateStr), logs: [], workMins: 0 };
+    }
+    if (idxData.leaveByDateEmp.has(key)) {
+      const lv = idxData.leaveByDateEmp.get(key);
+      return { code: "LV", label: `Leave (${lv.Type || lv.Leave_Type || "Approved"})`, logs: [], workMins: 0 };
+    }
+    if (isWeekendDate(dateStr)) return { code: "W", label: "Weekend", logs: [], workMins: 0 };
+    if (dateStr > today) return { code: "F", label: "Upcoming", logs: [], workMins: 0 };
+    return { code: "A", label: "Absent", logs: [], workMins: 0 };
+  }
+
+  function getCampusDayStatus(dateStr, activeEmps, idxData) {
+    const today = todayStr();
+    if (idxData.holidayMap.has(dateStr)) {
+      return { code: "H", label: idxData.holidayMap.get(dateStr), present: 0, total: activeEmps.length, late: 0 };
+    }
+    if (dateStr > today) {
+      return { code: "F", label: "Upcoming", present: 0, total: activeEmps.length, late: 0 };
+    }
+    let present = 0;
+    let late = 0;
+    let leaveCnt = 0;
+    activeEmps.forEach(e => {
+      const st = getEmployeeDayStatus(dateStr, e.Emp_Code, idxData);
+      if (st.code === "P" || st.code === "L" || st.code === "HD") present++;
+      if (st.code === "L") late++;
+      if (st.code === "LV") leaveCnt++;
+    });
+    if (isWeekendDate(dateStr) && present === 0) {
+      return { code: "W", label: "Weekend", present: 0, total: activeEmps.length, late: 0, leaveCnt };
+    }
+    const code = present > 0 ? (late > 0 && present === late ? "L" : "P") : "A";
+    return { code, label: `${present}/${activeEmps.length} Present`, present, total: activeEmps.length, late, leaveCnt };
+  }
+
+  function renderCalendarLayerHtml() {
+    const cal = ADMIN_STATE.calendar;
+    const years = getAvailableYears();
+    const emps = cloud().employees || [];
+    const activeEmps = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
+    const idxData = buildDayIndex();
+    const selectedEmp = cal.empCode === "ALL" ? null : findEmployeeSafe(cal.empCode);
+
+    // Build Monthly Day Grid
+    const daysInMonth = new Date(cal.year, cal.month, 0).getDate();
+    const firstWeekday = new Date(cal.year, cal.month - 1, 1).getDay();
+    const prefix = ymStr(cal.year, cal.month);
+
+    const monthCounts = { P: 0, L: 0, HD: 0, LV: 0, H: 0, A: 0 };
+    const dayCells = [];
+    for (let i = 0; i < firstWeekday; i++) {
+      dayCells.push(`<div class="adm-cal-cell adm-cal-empty"></div>`);
+    }
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = `${prefix}-${String(d).padStart(2, "0")}`;
+      const isSelected = cal.selectedDate === dateStr;
+      if (selectedEmp) {
+        const st = getEmployeeDayStatus(dateStr, selectedEmp.Emp_Code, idxData);
+        if (monthCounts[st.code] !== undefined) monthCounts[st.code]++;
+        const hrsText = st.workMins > 0 ? `${(st.workMins / 60).toFixed(1)}h` : "";
+        dayCells.push(`
+          <div class="adm-cal-cell st-${st.code} ${isSelected ? "selected" : ""}" data-cal-date="${dateStr}">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${d}</strong>
+              <span style="font-size:.66rem;font-weight:800;">${esc(st.code)}</span>
+            </div>
+            <div style="font-size:.64rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(hrsText || st.label)}</div>
+          </div>
+        `);
+      } else {
+        const st = getCampusDayStatus(dateStr, activeEmps, idxData);
+        const sub = st.code === "H" ? st.label : st.code === "W" ? "Weekend" : st.code === "F" ? "-" : `${st.present}/${st.total}`;
+        dayCells.push(`
+          <div class="adm-cal-cell st-${st.code} ${isSelected ? "selected" : ""}" data-cal-date="${dateStr}">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong>${d}</strong>
+              <span style="font-size:.65rem;font-weight:800;">${esc(st.code)}</span>
+            </div>
+            <div style="font-size:.64rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sub)}</div>
+          </div>
+        `);
+      }
+    }
+
+    // Build Full 12-Month Yearly Overview Cards
+    const yearlyCards = MONTH_NAMES.map((mName, mIdx) => {
+      const mNum = mIdx + 1;
+      const mDays = new Date(cal.year, mNum, 0).getDate();
+      const fDay = new Date(cal.year, mIdx, 1).getDay();
+      const mPrefix = ymStr(cal.year, mNum);
+      let pDays = 0;
+      let aDays = 0;
+      const dots = [];
+      for (let b = 0; b < fDay; b++) dots.push(`<div class="adm-dot"></div>`);
+      for (let day = 1; day <= mDays; day++) {
+        const ds = `${mPrefix}-${String(day).padStart(2, "0")}`;
+        const st = selectedEmp
+          ? getEmployeeDayStatus(ds, selectedEmp.Emp_Code, idxData)
+          : getCampusDayStatus(ds, activeEmps, idxData);
+        if (st.code === "P" || st.code === "L" || st.code === "HD") pDays++;
+        if (st.code === "A") aDays++;
+        dots.push(`<div class="adm-dot st-${st.code}" title="${esc(ds)}: ${esc(st.label)}">${day}</div>`);
+      }
+      return `
+        <div class="adm-mini-cal" data-cal-jump-month="${mNum}" style="${cal.month === mNum ? "border-color:#2563eb;background:#f8fafc;" : ""}">
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:.82rem;font-weight:800;">
+            <span>${esc(mName)} ${cal.year}</span>
+            <span style="font-size:.7rem;color:#475569;">P:${pDays} A:${aDays}</span>
+          </div>
+          <div class="adm-mini-dots">${dots.join("")}</div>
+        </div>
+      `;
+    }).join("");
+
+    // Day Drilldown Inspector
+    let drillHtml = `<p style="font-size:.82rem;color:#64748b;margin:0;">Click any day on the monthly calendar above to inspect punches, GPS logs, working hours, or holiday details.</p>`;
+    if (cal.selectedDate) {
+      const ds = cal.selectedDate;
+      const hol = idxData.holidayMap.get(ds);
+      const dayLogs = (cloud().attendance || []).filter(
+        r => normDate(r.Date) === ds && (cal.empCode === "ALL" || String(r.Emp_Code || "").toUpperCase() === cal.empCode)
+      );
+      drillHtml = `
+        <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong>📅 Day Inspector: ${esc(ds)} ${hol ? `• 🎉 ${esc(hol)}` : ""}</strong>
+          <span class="pill pill-blue">${dayLogs.length} Punch Records</span>
+        </div>
+        ${
+          dayLogs.length === 0
+            ? `<p style="font-size:.82rem;color:#64748b;">No punch records logged on ${esc(ds)}.</p>`
+            : `
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Time</th><th>Timing</th><th>Day Hrs</th><th>GPS</th><th>Flags</th><th>Photo</th></tr></thead>
+                  <tbody>
+                    ${dayLogs
+                      .map(r => {
+                        const pUrl = safeUrl(r.Photo_URL);
+                        const flags = getPunchFlags(r, dayLogs);
+                        const dayHrs = formatWorkHrsText(getEmpDayWorkMins(dayLogs, r.Emp_Code));
+                        return `
+                          <tr>
+                            <td><strong>${esc(r.Emp_Code)}</strong></td>
+                            <td>${esc(r.Full_Name || r.Emp_Name || "-")}</td>
+                            <td><span class="pill ${String(r.Type || "").toUpperCase().includes("IN") ? "pill-green" : "pill-amber"}">${esc(r.Type || r.Action || "-")}</span></td>
+                            <td>${esc(r.Time || "-")}</td>
+                            <td>${renderTimingBadge(r.Time, r.Type || r.Action) || "-"}</td>
+                            <td><strong>${esc(dayHrs)}</strong></td>
+                            <td>${esc(r.GPS_Dist_m ?? r.Distance ?? "OK")}</td>
+                            <td>${flags.length === 0 ? `<span class="adm-badge-ok">Verified</span>` : flags.map(fl => `<span class="${fl.level === "danger" ? "adm-badge-danger" : "adm-badge-warn"}">${esc(fl.label)}</span>`).join(" ")}</td>
+                            <td>${pUrl ? `<button class="btn btn-outline btn-sm" data-dash-action="photo" data-url="${esc(pUrl)}">View</button>` : "-"}</td>
+                          </tr>
+                        `;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            `
+        }
+      `;
+    }
+
+    return `
+      <div class="card">
+        <div class="card-header">
+          <span>📆 Interactive Monthly & Full-Year Attendance Calendar</span>
+          <span class="pill pill-blue">${esc(MONTH_NAMES[cal.month - 1])} ${cal.year}</span>
+        </div>
+        <div class="adm-toolbar">
+          <select id="calYearSel">
+            ${years.map(y => `<option value="${y}" ${cal.year === y ? "selected" : ""}>Year: ${y}</option>`).join("")}
+          </select>
+          <select id="calMonthSel">
+            ${MONTH_NAMES.map((m, idx) => `<option value="${idx + 1}" ${cal.month === idx + 1 ? "selected" : ""}>${esc(m)}</option>`).join("")}
+          </select>
+          <select id="calEmpSel">
+            <option value="ALL">👥 All Staff (Campus View)</option>
+            ${emps.map(e => `<option value="${esc(e.Emp_Code)}" ${cal.empCode === String(e.Emp_Code || "").toUpperCase() ? "selected" : ""}>👤 ${esc(e.Full_Name)} (${esc(e.Emp_Code)})</option>`).join("")}
+          </select>
+        </div>
+        <div class="adm-legend">
+          <span class="st-P">P: Present</span>
+          <span class="st-L">L: Late</span>
+          <span class="st-HD">HD: Half Day</span>
+          <span class="st-LV">LV: Leave</span>
+          <span class="st-H">H: Holiday</span>
+          <span class="st-W">W: Weekend</span>
+          <span class="st-A">A: Absent</span>
+        </div>
+        ${
+          selectedEmp
+            ? `<div style="font-size:.8rem;font-weight:700;margin-bottom:6px;color:#334155;">
+                 ${esc(selectedEmp.Full_Name)} (${esc(selectedEmp.Emp_Code)}) —
+                 Present: ${monthCounts.P} | Late: ${monthCounts.L} | Half-Day: ${monthCounts.HD} | Leave: ${monthCounts.LV} | Holiday: ${monthCounts.H} | Absent: ${monthCounts.A}
+               </div>`
+            : ""
+        }
+        <div class="adm-cal-grid">
+          ${WEEKDAYS.map(w => `<div class="adm-cal-head">${w}</div>`).join("")}
+          ${dayCells.join("")}
+        </div>
+      </div>
+
+      <div class="card">${drillHtml}</div>
+
+      <div class="card">
+        <div class="card-header"><span>🗓️ Full ${cal.year} Yearly Attendance Overview (Click any month to open)</span></div>
+        <div class="adm-year-grid">${yearlyCards}</div>
+      </div>
+    `;
+  }
+
+  function toggleAutoRefresh(enable) {
+    ADMIN_STATE.autoRefreshEnabled = Boolean(enable);
+    if (ADMIN_STATE.autoRefreshTimer) {
+      clearInterval(ADMIN_STATE.autoRefreshTimer);
+      ADMIN_STATE.autoRefreshTimer = null;
+    }
+    if (ADMIN_STATE.autoRefreshEnabled) {
+      ADMIN_STATE.autoRefreshTimer = setInterval(() => {
+        if (!ADMIN_STATE.isLocked && typeof global.syncAllData === "function") global.syncAllData(false);
+      }, 45000);
+      notifyToast("📡 Live Auto-Sync enabled (every 45 seconds).");
+    } else {
+      notifyToast("⏸️ Live Auto-Sync paused.");
+    }
+    renderAdmDashboard();
+  }
+
+  // ------------------------------------------------------------------------
+  // 1. INITIALIZE ADMIN PORTAL
+  // ------------------------------------------------------------------------
+  function initAdminPortal() {
+    injectAdminStyles();
+
+    if (!hasAdminAccess()) {
+      logLocalAudit("UNAUTHORIZED_ACCESS", "Non-admin user attempted Admin Command Center access");
+      const dash = document.getElementById("page-adm-dash");
+      if (dash) {
+        dash.innerHTML = `
+          <div class="card" style="border-left:4px solid var(--danger);">
+            <h3>⛔ Access Denied</h3>
+            <p style="font-size:0.86rem;color:#64748b;">Administrator privileges are required to open the Management Command Center.</p>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    setupIdleMonitor();
+
+    const sbMenu = document.getElementById("sbMenu");
+    if (sbMenu) {
+      sbMenu.innerHTML = `
+        <button class="sb-item active" data-page="adm-dash" onclick="showPage('adm-dash', this)">📊 Command Center & Calendar</button>
+        <button class="sb-item" data-page="adm-approvals" onclick="showPage('adm-approvals', this)">✅ Approvals & Regularization</button>
+        <button class="sb-item" data-page="adm-staff" onclick="showPage('adm-staff', this)">👥 Staff Master & Quotas</button>
+        <button class="sb-item" data-page="adm-broadcast" onclick="showPage('adm-broadcast', this)">📢 Communications & Notices</button>
+        <button class="sb-item" data-page="adm-features" onclick="showPage('adm-features', this)">🎛️ Rules, Shifts & SmartGuard</button>
+        <button class="sb-item" data-page="adm-holidays" onclick="showPage('adm-holidays', this)">🎉 Holiday & Year Calendar</button>
+        <button class="sb-item" data-page="adm-reports" onclick="showPage('adm-reports', this)">📑 Payroll Matrix & Exports</button>
+        <button class="sb-item" data-page="adm-settings" onclick="showPage('adm-settings', this)">🛡️ Geo-Fence & Audit Trail</button>
+      `;
+    }
+
+    const bNav = document.getElementById("bottomNav");
+    if (bNav) {
+      bNav.innerHTML = `
+        <button class="bn-btn active" onclick="showPage('adm-dash', this)"><span>📊</span><span>Command</span></button>
+        <button class="bn-btn" onclick="showPage('adm-approvals', this)"><span>✅</span><span>Approvals</span></button>
+        <button class="bn-btn" onclick="showPage('adm-reports', this)"><span>📑</span><span>Reports</span></button>
+        <button class="bn-btn" onclick="showPage('adm-staff', this)"><span>👥</span><span>Staff</span></button>
+      `;
+    }
+
+    const roleBadge = document.getElementById("sbRoleBadge");
+    if (roleBadge) roleBadge.textContent = "ADMIN • SMARTGUARD";
+    const topSub = document.getElementById("topbarSub");
+    if (topSub) topSub.textContent = "Enterprise Attendance Control • Shree Swaminarayan Gurukul International School, Bharuch";
+
+    renderAdminAll();
+    if (typeof global.showPage === "function") global.showPage("adm-dash");
+  }
+
+  function renderAdminAll() {
+    renderAdmDashboard();
+    renderAdmApprovals();
+    renderAdmStaff();
+    renderAdmBroadcast();
+    renderAdmFeatures();
+    renderAdmHolidays();
+    renderAdmReports();
+    renderAdmSettings();
+  }
+
+  // ------------------------------------------------------------------------
+  // 2. MODULE 1: LIVE COMMAND CENTER (4 LAYERS)
+  // ------------------------------------------------------------------------
+  function renderAdmDashboard() {
+    const box = document.getElementById("page-adm-dash");
+    if (!box) return;
+
+    const today = todayStr();
+    const emps = cloud().employees || [];
+    const logs = cloud().attendance || [];
+    const leaves = cloud().leaves || [];
+    const missed = cloud().missedPunch || [];
+    const activeEmps = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
+    const todayLogs = logs.filter(r => normDate(r.Date) === today);
+    const presentSet = new Set(todayLogs.map(r => String(r.Emp_Code || "").toUpperCase()));
+
+    const idxData = buildDayIndex();
+    const onLeaveToday = activeEmps.filter(e => idxData.leaveByDateEmp.has(`${today}|${String(e.Emp_Code || "").toUpperCase()}`));
+    const isTodayWeekend = isWeekendDate(today);
+    const isTodayHoliday = idxData.holidayMap.has(today);
+    const absentEmps = (isTodayWeekend || isTodayHoliday)
+      ? []
+      : activeEmps.filter(
+          e => !presentSet.has(String(e.Emp_Code || "").toUpperCase()) && !idxData.leaveByDateEmp.has(`${today}|${String(e.Emp_Code || "").toUpperCase()}`)
+        );
+
+    const pendingLeaves = leaves.filter(l => String(l.Status || "PENDING").toUpperCase() === "PENDING").length;
+    const pendingMissed = missed.filter(m => String(m.Status || "PENDING").toUpperCase() === "PENDING").length;
+    const pendingOT = logs.filter(r => parseFloat(r.OT_Hours || 0) > 0 && String(r.OT_Status || "PENDING").toUpperCase() === "PENDING").length;
+    const presentPct = activeEmps.length ? Math.round((presentSet.size / activeEmps.length) * 100) : 0;
+
+    let lateCount = 0;
+    let alertCount = 0;
+    const lateEmpSet = new Set();
+    const lateLogs = [];
+    const alertLogs = [];
+    todayLogs.forEach(r => {
+      const codeKey = String(r.Emp_Code || "").toUpperCase();
+      if (isPunchLate(r) && !lateEmpSet.has(codeKey)) {
+        lateEmpSet.add(codeKey);
+        lateCount++;
+        lateLogs.push(r);
+      }
+      if (getPunchFlags(r, todayLogs).some(fl => fl.level === "danger")) {
+        alertCount++;
+        alertLogs.push(r);
+      }
+    });
+
+    // Incomplete OUT check
+    const inOnlyCodes = Array.from(presentSet).filter(code => {
+      const empToday = todayLogs.filter(r => String(r.Emp_Code || "").toUpperCase() === code);
+      const hasIn = empToday.some(r => String(r.Type || r.Action || "").toUpperCase().includes("IN"));
+      const hasOut = empToday.some(r => String(r.Type || r.Action || "").toUpperCase().includes("OUT"));
+      return hasIn && !hasOut;
+    });
+    const inOnlyCount = inOnlyCodes.length;
+
+    const deptMap = {};
+    activeEmps.forEach(e => {
+      const d = String(e.Department || "General").trim() || "General";
+      if (!deptMap[d]) deptMap[d] = { total: 0, present: 0 };
+      deptMap[d].total++;
+      if (presentSet.has(String(e.Emp_Code || "").toUpperCase())) deptMap[d].present++;
+    });
+    const deptOptions = Object.keys(deptMap).sort();
+
+    const mvStats = buildUnifiedMovementRecords(today);
+    const mvAlertCount = mvStats.filter(r => r.isHighAlert || r.isOpen).length;
+    const layer = ADMIN_STATE.layers.dash;
+    const topBarHtml = `
+      <div class="adm-sec-banner">
+        <div>
+          <strong>🛡️ SmartGuard Multi-Layer Shield</strong>
+          <span style="font-size:0.78rem;color:#64748b;margin-left:8px;">
+            Auto-Lock: ${esc(getSettings().AUTO_LOCK_MINS ?? 10)}m • GPS: ${esc(getSettings().GPS_RULE !== "OFF" ? `${getSettings().GPS_RADIUS || 40}m` : "OFF")} • Selfie: ${esc(getSettings().SELFIE_RULE !== "OFF" ? "ON" : "OFF")} • Exit Alert: ${esc(getSettings().MOVEMENT_ALERT_MINS || 15)}m
+          </span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" data-dash-action="toggle-auto">${ADMIN_STATE.autoRefreshEnabled ? "⏸️ Auto-Sync: ON" : "📡 Auto-Sync: OFF"}</button>
+          <button class="btn btn-dark btn-sm" data-dash-action="sync">🔄 Sync Live</button>
+          <button class="btn btn-danger btn-sm" data-dash-action="lock">🔒 Lock Screen</button>
+        </div>
+      </div>
+      ${renderLayerBar("dash", [
+        { id: "pulse", label: "⚡ Layer 1: Live Pulse" },
+        { id: "live", label: `🕒 Layer 2: Punch Feed (${todayLogs.length})` },
+        { id: "dept", label: `🏢 Layer 3: Dept & Absentees (${absentEmps.length})` },
+        { id: "calendar", label: "📆 Layer 4: Full Year & Month Calendar" },
+        { id: "backfill", label: "➕ Layer 5: Add / Backfill Record" },
+        { id: "movement", label: `🚶 Layer 6: Exit & Movement Alerts (${mvAlertCount})` }
+      ])}
+      ${isTodayWeekend ? `<div class="adm-sec-banner" style="background:#f1f5f9;border-left:4px solid #64748b;"><span><strong>📅 Today (${esc(today)}) is a Scheduled Weekend.</strong> Staff without punches are not counted as Absent.</span></div>` : ""}
+      ${isTodayHoliday ? `<div class="adm-sec-banner" style="background:#f3e8ff;border-left:4px solid #7e22ce;"><span><strong>🎉 Holiday Today:</strong> ${esc(idxData.holidayMap.get(today))}</span></div>` : ""}
+    `;
+
+    let bodyHtml = "";
+    if (layer === "pulse" || layer === "live") {
+      const f = ADMIN_STATE.dashFilter;
+      const q = f.query.trim().toLowerCase();
+      const filteredLogs = todayLogs.slice().reverse().filter(r => {
+        const emp = findEmployeeSafe(r.Emp_Code);
+        const dept = String(r.Department || (emp && emp.Department) || "");
+        const type = String(r.Type || r.Action || "").toUpperCase();
+        const flags = getPunchFlags(r, todayLogs);
+        if (f.dept !== "ALL" && dept !== f.dept) return false;
+        if (f.type === "IN" && !type.includes("IN")) return false;
+        if (f.type === "OUT" && !type.includes("OUT")) return false;
+        if (f.alertsOnly && flags.length === 0) return false;
+        if (q && !`${r.Emp_Code || ""} ${r.Full_Name || r.Emp_Name || ""} ${dept}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      const kpiHtml =
+        layer === "pulse"
+          ? `
+            <div class="stats-row">
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="active" style="border-left-color:var(--blue);"><h3>${activeEmps.length}</h3><p>Total Active Staff</p><div class="adm-kpi-hint">View staff list →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="present" style="border-left-color:var(--green);"><h3>${presentSet.size} <span style="font-size:0.82rem;color:#64748b;">(${presentPct}%)</span></h3><p>Present Today</p><div class="adm-kpi-hint">View present staff →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="absent" style="border-left-color:var(--danger);"><h3>${absentEmps.length}</h3><p>Absent Today</p><div class="adm-kpi-hint">Open absent list →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="leave" style="border-left-color:#3b82f6;"><h3>${onLeaveToday.length}</h3><p>Approved Leave</p><div class="adm-kpi-hint">View on leave →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="pending" style="border-left-color:var(--amber);"><h3>${pendingLeaves + pendingMissed + pendingOT}</h3><p>Pending Approvals</p><div class="adm-kpi-hint">Open approvals →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="late" style="border-left-color:#f97316;"><h3>${lateCount}</h3><p>Late Arrivals</p><div class="adm-kpi-hint">View late staff →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="oncampus" style="border-left-color:#8b5cf6;"><h3>${inOnlyCount}</h3><p>Active On Campus (No OUT)</p><div class="adm-kpi-hint">View active staff →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="gps" style="border-left-color:#dc2626;"><h3>${alertCount}</h3><p>GPS Range Alerts</p><div class="adm-kpi-hint">Inspect GPS alerts →</div></div>
+            </div>
+          `
+          : "";
+
+      bodyHtml = `
+        ${kpiHtml}
+        <div class="card">
+          <div class="card-header"><span>🕒 Today's Live Punch Stream (${esc(today)}) — ${filteredLogs.length} entries</span></div>
+          <div class="adm-toolbar">
+            <input id="dashSearch" placeholder="🔍 Search Code, Name or Department..." value="${esc(f.query)}">
+            <select id="dashDept">
+              <option value="ALL">All Departments</option>
+              ${deptOptions.map(d => `<option value="${esc(d)}" ${f.dept === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
+            </select>
+            <select id="dashType">
+              <option value="ALL" ${f.type === "ALL" ? "selected" : ""}>All Types</option>
+              <option value="IN" ${f.type === "IN" ? "selected" : ""}>IN Only</option>
+              <option value="OUT" ${f.type === "OUT" ? "selected" : ""}>OUT Only</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;margin:0;cursor:pointer;">
+              <input id="dashAlertsOnly" type="checkbox" ${f.alertsOnly ? "checked" : ""} style="width:auto;margin:0;"> Security Flags Only
+            </label>
+          </div>
+          ${
+            filteredLogs.length === 0
+              ? `<p style="color:#64748b;font-size:0.85rem;">No punches match the current filter.</p>`
+              : `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Code</th><th>Employee Name</th><th>Department</th><th>Type</th><th>Time</th><th>Timing</th><th>Day Hrs</th><th>GPS Dist.</th><th>Security Flags</th><th>Photo</th></tr></thead>
+                    <tbody>
+                      ${filteredLogs
+                        .map(r => {
+                          const typeStr = String(r.Type || r.Action || "-");
+                          const isIn = typeStr.toUpperCase().includes("IN");
+                          const dist = r.GPS_Dist_m ?? r.Distance;
+                          const photoUrl = safeUrl(r.Photo_URL);
+                          const flags = getPunchFlags(r, todayLogs);
+                          const dayHrs = formatWorkHrsText(getEmpDayWorkMins(todayLogs, r.Emp_Code));
+                          return `
+                            <tr>
+                              <td><strong>${esc(r.Emp_Code || "-")}</strong></td>
+                              <td>${esc(r.Full_Name || r.Emp_Name || "-")}</td>
+                              <td>${esc(r.Department || "-")}</td>
+                              <td><span class="pill ${isIn ? "pill-green" : "pill-amber"}">${esc(typeStr)}</span></td>
+                              <td>${esc(r.Time || "-")}</td>
+                              <td>${renderTimingBadge(r.Time, typeStr) || "-"}</td>
+                              <td><strong>${esc(dayHrs)}</strong></td>
+                              <td>${dist !== undefined && dist !== "" ? esc(dist) + "m" : "OK"}</td>
+                              <td>${flags.length === 0 ? `<span class="adm-badge-ok">Verified</span>` : flags.map(fl => `<span class="${fl.level === "danger" ? "adm-badge-danger" : "adm-badge-warn"}">${esc(fl.label)}</span>`).join(" ")}</td>
+                              <td>${photoUrl ? `<button class="btn btn-outline btn-sm" data-dash-action="photo" data-url="${esc(photoUrl)}">View</button>` : "-"}</td>
+                            </tr>
+                          `;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
+    } else if (layer === "dept") {
+      bodyHtml = `
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span>🏢 Department-Wise Live Coverage</span></div>
+            ${
+              deptOptions.length === 0
+                ? `<p style="color:#64748b;font-size:0.84rem;">No departments available.</p>`
+                : deptOptions
+                    .map(d => {
+                      const info = deptMap[d];
+                      const pct = info.total ? Math.round((info.present / info.total) * 100) : 0;
+                      return `
+                        <div style="margin-bottom:10px;">
+                          <div style="display:flex;justify-content:space-between;font-size:0.8rem;font-weight:700;">
+                            <span>${esc(d)}</span>
+                            <span>${info.present} / ${info.total} (${pct}%)</span>
+                          </div>
+                          <div class="adm-prog-wrap"><div class="adm-prog-bar" style="width:${pct}%;"></div></div>
+                        </div>
+                      `;
+                    })
+                    .join("")
+            }
+          </div>
+          <div class="card">
+            <div class="card-header"><span>🏖️ On Approved Leave Today (${onLeaveToday.length})</span></div>
+            ${
+              onLeaveToday.length === 0
+                ? `<p style="color:#64748b;font-size:0.84rem;">No staff members are on approved leave today.</p>`
+                : `
+                  <div class="table-wrap">
+                    <table style="min-width:100%;">
+                      <thead><tr><th>Code</th><th>Name</th><th>Dept</th><th>Leave Type</th></tr></thead>
+                      <tbody>
+                        ${onLeaveToday
+                          .map(e => {
+                            const lv = idxData.leaveByDateEmp.get(`${today}|${String(e.Emp_Code || "").toUpperCase()}`);
+                            return `<tr><td><strong>${esc(e.Emp_Code)}</strong></td><td>${esc(e.Full_Name)}</td><td>${esc(e.Department || "-")}</td><td><span class="pill pill-blue">${esc((lv && (lv.Type || lv.Leave_Type)) || "Leave")}</span></td></tr>`;
+                          })
+                          .join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+            }
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><span>⏳ Absent / Not Punched Today (${absentEmps.length})</span></div>
+          ${
+            absentEmps.length === 0
+              ? `<p style="color:#16a34a;font-size:0.85rem;font-weight:700;">🎉 100% of remaining active staff have punched in today.</p>`
+              : `
+                <div class="table-wrap">
+                  <table style="min-width:100%;">
+                    <thead><tr><th>Code</th><th>Full Name</th><th>Department</th><th>Mobile</th><th>Quick Action</th></tr></thead>
+                    <tbody>
+                      ${absentEmps
+                        .map(
+                          e => `
+                            <tr>
+                              <td><strong>${esc(e.Emp_Code)}</strong></td>
+                              <td>${esc(e.Full_Name || "-")}</td>
+                              <td>${esc(e.Department || "-")}</td>
+                              <td>${esc(e.Mobile || "-")}</td>
+                              <td><button class="btn btn-outline btn-sm" data-dash-action="nudge" data-emp="${esc(e.Emp_Code)}">📢 Send Reminder</button></td>
+                            </tr>
+                          `
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
+    } else if (layer === "backfill") {
+      bodyHtml = `
+        <div class="card" style="max-width:740px;">
+          <div class="card-header">
+            <span>➕ Add / Backfill Past Attendance Record</span>
+            <span class="pill pill-blue">Updates All Tabs</span>
+          </div>
+          <p style="font-size:0.82rem;color:#64748b;margin:0 0 12px;">
+            Enter any past or missed IN / OUT punch with optional photo. It saves directly to <strong>Attendance_Logs</strong> and updates Live Pulse, Calendar, Late/Early counts, Working Hours, and Payroll reports automatically.
+          </p>
+          <div class="row-2">
+            <div>
+              <label>Staff Member</label>
+              <select id="bfEmp">
+                ${emps.map(e => `<option value="${esc(e.Emp_Code)}">${esc(e.Emp_Code)} — ${esc(e.Full_Name)} (${esc(e.Department || "Staff")})</option>`).join("")}
+              </select>
+            </div>
+            <div>
+              <label>Date (Past or Today)</label>
+              <input id="bfDate" type="date" max="${esc(today)}" value="${esc(today)}">
+            </div>
+            <div>
+              <label>Punch Type</label>
+              <select id="bfType">
+                <option value="IN">IN (Arrival)</option>
+                <option value="OUT">OUT (Departure)</option>
+                <option value="TEMP_EXIT">TEMP_EXIT (Break / Exit)</option>
+              </select>
+            </div>
+            <div>
+              <label>Punch Time</label>
+              <input id="bfTime" type="time" value="08:00">
+            </div>
+          </div>
+          <div class="row-2">
+            <div>
+              <label>Optional Photo / Selfie Proof</label>
+              <input id="bfPhoto" type="file" accept="image/*">
+            </div>
+            <div>
+              <label>Remark / Reason</label>
+              <input id="bfRemark" placeholder="Example: Previous day manual entry">
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-block" id="bfSubmitBtn" style="margin-top:10px;">💾 Save Record to Cloud & All Tabs</button>
+          <div id="bfStatusMsg" style="font-size:0.82rem;font-weight:700;margin-top:8px;"></div>
+        </div>
+      `;
+    } else if (layer === "movement") {
+      bodyHtml = renderMovementAlertsLayerHtml();
+    } else {
+      bodyHtml = renderCalendarLayerHtml();
+    }
+
+    box.innerHTML = topBarHtml + bodyHtml;
+
+    const handleKpiClick = kpiType => {
+      if (kpiType === "absent") {
+        ADMIN_STATE.layers.dash = "dept";
+        renderAdmDashboard();
+        return;
+      }
+      if (kpiType === "pending") {
+        ADMIN_STATE.approvalTab = "PENDING";
+        ADMIN_STATE.layers.approvals = pendingLeaves > 0 ? "leaves" : pendingMissed > 0 ? "missed" : pendingOT > 0 ? "ot" : "leaves";
+        renderAdmApprovals();
+        if (typeof global.showPage === "function") global.showPage("adm-approvals");
+        return;
+      }
+
+      const presentEmps = Array.from(presentSet).map(code => {
+        const emp = findEmployeeSafe(code);
+        const empLogs = todayLogs.filter(r => String(r.Emp_Code || "").toUpperCase() === code);
+        const firstLog = empLogs[0] || {};
+        const lastLog = empLogs[empLogs.length - 1] || {};
+        return {
+          code,
+          name: (emp && emp.Full_Name) || firstLog.Full_Name || firstLog.Emp_Name || "-",
+          dept: (emp && emp.Department) || firstLog.Department || "-",
+          time: `${firstLog.Time || "-"}${empLogs.length > 1 ? ` → ${lastLog.Time || "-"}` : ""}`,
+          status: lastLog.Type || lastLog.Action || "IN"
+        };
+      });
+
+      const onCampusEmps = inOnlyCodes.map(code => {
+        const emp = findEmployeeSafe(code);
+        const empLogs = todayLogs.filter(r => String(r.Emp_Code || "").toUpperCase() === code);
+        const firstIn = empLogs.find(r => String(r.Type || r.Action || "").toUpperCase().includes("IN")) || empLogs[0] || {};
+        return {
+          code,
+          name: (emp && emp.Full_Name) || firstIn.Full_Name || firstIn.Emp_Name || "-",
+          dept: (emp && emp.Department) || firstIn.Department || "-",
+          time: firstIn.Time || "-",
+          dist: firstIn.GPS_Dist_m ?? firstIn.Distance ?? "OK"
+        };
+      });
+
+      openKpiDrilldownModal(kpiType, {
+        today,
+        activeEmps,
+        presentEmps,
+        onLeaveToday,
+        lateLogs,
+        onCampusEmps,
+        alertLogs,
+        idxData
+      });
+    };
+
+    box.onkeydown = e => {
+      if (e.key === "Enter" || e.key === " ") {
+        const card = e.target.closest("[data-kpi-card]");
+        if (card) {
+          e.preventDefault();
+          handleKpiClick(card.getAttribute("data-kpi-card"));
+        }
+      }
+    };
+
+    box.onclick = e => {
+      const kpiCard = e.target.closest("[data-kpi-card]");
+      if (kpiCard) {
+        handleKpiClick(kpiCard.getAttribute("data-kpi-card"));
+        return;
+      }
+
+      const layerBtn = e.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmDashboard();
+        return;
+      }
+
+      const calDateEl = e.target.closest("[data-cal-date]");
+      if (calDateEl) {
+        ADMIN_STATE.calendar.selectedDate = calDateEl.getAttribute("data-cal-date");
+        renderAdmDashboard();
+        return;
+      }
+
+      const jumpMonthEl = e.target.closest("[data-cal-jump-month]");
+      if (jumpMonthEl) {
+        ADMIN_STATE.calendar.month = Number(jumpMonthEl.getAttribute("data-cal-jump-month"));
+        ADMIN_STATE.calendar.selectedDate = "";
+        renderAdmDashboard();
+        return;
+      }
+
+      const btn = e.target.closest("[data-dash-action]");
+      if (!btn) return;
+      const act = btn.getAttribute("data-dash-action");
+      if (act === "sync" && typeof global.syncAllData === "function") global.syncAllData(true);
+      if (act === "toggle-auto") toggleAutoRefresh(!ADMIN_STATE.autoRefreshEnabled);
+      if (act === "lock") lockAdminPortal("Manually locked by Administrator");
+      if (act === "photo" && typeof global.viewPhoto === "function") {
+        const u = safeUrl(btn.getAttribute("data-url"));
+        if (u) global.viewPhoto(u);
+      }
+      if (act === "nudge") {
+        const empCode = btn.getAttribute("data-emp");
+        ADMIN_STATE.layers.broadcast = "compose";
+        renderAdmBroadcast();
+        if (typeof global.showPage === "function") global.showPage("adm-broadcast");
+        setTimeout(() => {
+          const tSel = document.getElementById("msgTarget");
+          const tTitle = document.getElementById("msgTitle");
+          const tBody = document.getElementById("msgBody");
+          const tPrio = document.getElementById("msgPriority");
+          if (tSel) tSel.value = empCode;
+          if (tPrio) tPrio.value = "COMMAND";
+          if (tTitle) tTitle.value = "Attendance Punch Reminder";
+          if (tBody) tBody.value = "Please mark your attendance punch immediately or submit a Missed Punch Request if already on campus.";
+        }, 40);
+      }
+    };
+
+    const sEl = document.getElementById("dashSearch");
+    if (sEl) {
+      sEl.addEventListener("input", ev => {
+        ADMIN_STATE.dashFilter.query = ev.target.value;
+        renderAdmDashboard();
+        restoreInputFocus("dashSearch");
+      });
+    }
+    const dEl = document.getElementById("dashDept");
+    if (dEl) dEl.addEventListener("change", ev => { ADMIN_STATE.dashFilter.dept = ev.target.value; renderAdmDashboard(); });
+    const tEl = document.getElementById("dashType");
+    if (tEl) tEl.addEventListener("change", ev => { ADMIN_STATE.dashFilter.type = ev.target.value; renderAdmDashboard(); });
+    const aEl = document.getElementById("dashAlertsOnly");
+    if (aEl) aEl.addEventListener("change", ev => { ADMIN_STATE.dashFilter.alertsOnly = ev.target.checked; renderAdmDashboard(); });
+
+    const cy = document.getElementById("calYearSel");
+    if (cy) cy.addEventListener("change", ev => { ADMIN_STATE.calendar.year = Number(ev.target.value); ADMIN_STATE.calendar.selectedDate = ""; renderAdmDashboard(); });
+    const cm = document.getElementById("calMonthSel");
+    if (cm) cm.addEventListener("change", ev => { ADMIN_STATE.calendar.month = Number(ev.target.value); ADMIN_STATE.calendar.selectedDate = ""; renderAdmDashboard(); });
+    const ce = document.getElementById("calEmpSel");
+    if (ce) ce.addEventListener("change", ev => { ADMIN_STATE.calendar.empCode = ev.target.value; renderAdmDashboard(); });
+    const bfBtn = document.getElementById("bfSubmitBtn");
+    if (bfBtn) bfBtn.addEventListener("click", submitAdminBackfillPunch);
+    const mvDateEl = document.getElementById("mvDateFilter");
+    if (mvDateEl) mvDateEl.addEventListener("change", ev => { ADMIN_STATE.moveDate = ev.target.value; renderAdmDashboard(); });
+    const mvSearchEl = document.getElementById("mvSearch");
+    if (mvSearchEl) {
+      mvSearchEl.addEventListener("input", ev => {
+        ADMIN_STATE.moveQuery = ev.target.value;
+        renderAdmDashboard();
+        restoreInputFocus("mvSearch");
+      });
+    }
+    const mvSaveBtn = document.getElementById("mvSaveRuleBtn");
+    if (mvSaveBtn) mvSaveBtn.addEventListener("click", saveMovementAlertSettings);
+  }
+
+  function buildUnifiedMovementRecords(filterDate) {
+    const s = getSettings();
+    const alertMins = Math.max(1, Number(s.MOVEMENT_ALERT_MINS || 15));
+    const today = todayStr();
+    const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
+    const records = [];
+
+    // 1. Live GPS boundary exit/return logs from Movement_Logs sheet
+    (cloud().movementLogs || []).forEach(m => {
+      const d = normDate(m.Date);
+      if (filterDate && d !== filterDate) return;
+      const ev = String(m.Event || "OUTSIDE").toUpperCase();
+      const isOpen = ev === "OUTSIDE";
+      let dur = Number(m.Duration_Mins || 0);
+      if (isOpen && d === today) {
+        const em = parseMinutesFromTimeStr(m.Exit_Time);
+        if (em !== null) dur = Math.max(dur, nowMins - em);
+      }
+      const isHigh = String(m.Alert_Level || "").toUpperCase() === "HIGH" || dur >= alertMins;
+      records.push({
+        date: d,
+        code: String(m.Emp_Code || "").toUpperCase(),
+        name: m.Full_Name || m.Emp_Code || "-",
+        dept: m.Department || "-",
+        exitTime: m.Exit_Time || "-",
+        returnTime: isOpen ? "STILL OUTSIDE" : (m.Return_Time || "-"),
+        durMins: Math.max(0, Math.round(dur)),
+        maxDist: m.Max_Dist_m ?? 0,
+        source: "LIVE_GPS",
+        isOpen,
+        isHighAlert: isHigh,
+        note: m.Note || ""
+      });
+    });
+
+    // 2. Punch-based break/exit intervals (TEMP_EXIT -> next IN) — works even if phone was closed!
+    const byEmpDate = new Map();
+    (cloud().attendance || []).forEach(r => {
+      const d = normDate(r.Date);
+      const code = String(r.Emp_Code || "").toUpperCase();
+      if (!d || !code) return;
+      if (filterDate && d !== filterDate) return;
+      const key = `${d}|${code}`;
+      if (!byEmpDate.has(key)) byEmpDate.set(key, []);
+      byEmpDate.get(key).push(r);
+    });
+
+    byEmpDate.forEach((arr, key) => {
+      const [d, code] = key.split("|");
+      const sorted = arr
+        .slice()
+        .map(r => ({ r, mins: parseMinutesFromTimeStr(r.Time) ?? 0 }))
+        .sort((a, b) => a.mins - b.mins);
+      let openExit = null;
+      sorted.forEach(({ r, mins }) => {
+        const t = String(r.Type || r.Action || "").toUpperCase();
+        if (t === "TEMP_EXIT" || t === "BREAK") {
+          openExit = { r, mins };
+        } else if (t.includes("IN") && openExit) {
+          const dur = Math.max(0, mins - openExit.mins);
+          records.push({
+            date: d,
+            code,
+            name: r.Full_Name || openExit.r.Full_Name || code,
+            dept: r.Department || openExit.r.Department || "-",
+            exitTime: openExit.r.Time || "-",
+            returnTime: r.Time || "-",
+            durMins: dur,
+            maxDist: openExit.r.GPS_Dist_m ?? 0,
+            source: "TEMP_EXIT_PUNCH",
+            isOpen: false,
+            isHighAlert: dur >= alertMins,
+            note: dur >= alertMins ? `Break exceeded ${alertMins}m` : "Break completed"
+          });
+          openExit = null;
+        }
+      });
+      if (openExit) {
+        const dur = d === today ? Math.max(0, nowMins - openExit.mins) : 0;
+        records.push({
+          date: d,
+          code,
+          name: openExit.r.Full_Name || code,
+          dept: openExit.r.Department || "-",
+          exitTime: openExit.r.Time || "-",
+          returnTime: d === today ? "STILL OUTSIDE" : "NO RETURN",
+          durMins: dur,
+          maxDist: openExit.r.GPS_Dist_m ?? 0,
+          source: "TEMP_EXIT_PUNCH",
+          isOpen: d === today,
+          isHighAlert: dur >= alertMins,
+          note: d === today ? "No return IN punch yet" : "Missing return IN punch"
+        });
+      }
+    });
+
+    return records.sort((a, b) => {
+      if (a.isOpen !== b.isOpen) return a.isOpen ? -1 : 1;
+      if (a.isHighAlert !== b.isHighAlert) return a.isHighAlert ? -1 : 1;
+      return String(b.date).localeCompare(String(a.date));
+    });
+  }
+
+  function renderMovementAlertsLayerHtml() {
+    const s = getSettings();
+    const today = todayStr();
+    const filterDate = ADMIN_STATE.moveDate === "ALL" ? "" : (ADMIN_STATE.moveDate || today);
+    const alertMins = Math.max(1, Number(s.MOVEMENT_ALERT_MINS || 15));
+    const maxRadius = Number(s.GPS_RADIUS || 40);
+    const ruleOn = s.MOVEMENT_TRACKING_RULE !== "OFF";
+
+    const allRecs = buildUnifiedMovementRecords(filterDate);
+    const q = (ADMIN_STATE.moveQuery || "").trim().toLowerCase();
+    const filtered = q
+      ? allRecs.filter(r => `${r.code} ${r.name} ${r.dept} ${r.source} ${r.note}`.toLowerCase().includes(q))
+      : allRecs;
+
+    const openCount = allRecs.filter(r => r.isOpen).length;
+    const highCount = allRecs.filter(r => r.isHighAlert).length;
+
+    return `
+      <div class="stats-row">
+        <div class="stat-card" style="border-left-color:#f59e0b;"><h3>${openCount}</h3><p>Currently Outside Campus</p></div>
+        <div class="stat-card" style="border-left-color:#dc2626;"><h3>${highCount}</h3><p>High Alerts (≥ ${alertMins} min)</p></div>
+        <div class="stat-card" style="border-left-color:#2563eb;"><h3>${allRecs.length}</h3><p>Total Exit Events</p></div>
+        <div class="stat-card" style="border-left-color:#16a34a;"><h3>${maxRadius}m / ${alertMins}m</h3><p>Radius / Alert Threshold</p></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span>⚙️ Campus Exit Alert Controls</span>
+          <span class="pill ${ruleOn ? "pill-green" : "pill-amber"}">${ruleOn ? "🟢 Guard ON" : "⏸️ Guard OFF"}</span>
+        </div>
+        <div class="row-3">
+          <div>
+            <label>Live Movement Guard</label>
+            <select id="mvRuleSel">
+              <option value="ON" ${ruleOn ? "selected" : ""}>ON (Track GPS Exits)</option>
+              <option value="OFF" ${!ruleOn ? "selected" : ""}>OFF</option>
+            </select>
+          </div>
+          <div>
+            <label>High-Alert After (Minutes Outside)</label>
+            <select id="mvMinsSel">
+              ${[5, 10, 15, 20, 30, 45, 60].map(m => `<option value="${m}" ${alertMins === m ? "selected" : ""}>${m} Minutes</option>`).join("")}
+            </select>
+          </div>
+          <div style="display:flex;align-items:flex-end;">
+            <button type="button" class="btn btn-primary btn-block" id="mvSaveRuleBtn">💾 Save Alert Rule</button>
+          </div>
+        </div>
+        <p style="font-size:0.74rem;color:#64748b;margin:8px 0 0;">
+          ℹ️ Shows <strong>Live GPS Exits</strong> (recorded automatically while staff app is open) + <strong>Break/TEMP_EXIT intervals</strong> (works even if phone is locked/closed). For 24×7 locked-screen GPS tracking, wrap this app as a native Android APK with Capacitor Background Location.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span>🚶 Campus Exit & Movement Alerts (${filtered.length})</span>
+          <button type="button" class="btn btn-dark btn-sm" data-dash-action="sync">🔄 Refresh</button>
+        </div>
+        <div class="adm-toolbar">
+          <input id="mvSearch" placeholder="🔍 Search Code, Name or Department..." value="${esc(ADMIN_STATE.moveQuery || "")}">
+          <select id="mvDateFilter">
+            <option value="${esc(today)}" ${filterDate === today ? "selected" : ""}>Today (${esc(today)})</option>
+            <option value="ALL" ${ADMIN_STATE.moveDate === "ALL" ? "selected" : ""}>All Dates</option>
+          </select>
+        </div>
+        ${
+          filtered.length === 0
+            ? `<p style="color:#16a34a;font-size:0.85rem;font-weight:700;">✅ No outside campus exit alerts found for the selected view.</p>`
+            : `
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Date</th><th>Code</th><th>Name</th><th>Exit Time</th><th>Return Time</th><th>Duration</th><th>Max Dist.</th><th>Alert Status</th><th>Source</th></tr></thead>
+                  <tbody>
+                    ${filtered
+                      .map(r => {
+                        const badge = r.isHighAlert
+                          ? `<span class="adm-badge-danger">🚨 HIGH (≥${alertMins}m)</span>`
+                          : r.isOpen
+                            ? `<span class="adm-badge-warn">⚠️ OUTSIDE</span>`
+                            : `<span class="adm-badge-ok">✅ Returned</span>`;
+                        return `
+                          <tr style="${r.isHighAlert ? "background:#fef2f2;" : r.isOpen ? "background:#fffbeb;" : ""}">
+                            <td>${esc(r.date)}</td>
+                            <td><strong>${esc(r.code)}</strong></td>
+                            <td>${esc(r.name)}</td>
+                            <td><strong>${esc(r.exitTime)}</strong></td>
+                            <td>${r.isOpen ? `<span class="adm-badge-warn">${esc(r.returnTime)}</span>` : esc(r.returnTime)}</td>
+                            <td><strong>${r.durMins} min</strong></td>
+                            <td>${esc(r.maxDist)}m</td>
+                            <td>${badge}</td>
+                            <td><span class="pill ${r.source === "LIVE_GPS" ? "pill-blue" : "pill-amber"}" style="font-size:.66rem;">${r.source === "LIVE_GPS" ? "Live GPS" : "Break Punch"}</span></td>
+                          </tr>
+                        `;
+                      })
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+            `
+        }
+      </div>
+    `;
+  }
+
+  async function saveMovementAlertSettings() {
+    const rule = document.getElementById("mvRuleSel")?.value || "ON";
+    const mins = Math.max(1, Number(document.getElementById("mvMinsSel")?.value || 15));
+    const payload = {
+      action: "SAVE_SETTINGS",
+      MOVEMENT_TRACKING_RULE: rule,
+      MOVEMENT_ALERT_MINS: String(mins)
+    };
+    const res = await safePostCloud(payload, uniqueKey("SAVE_MOVE_RULES"));
+    if (res.ok) {
+      Object.assign(getSettings(), payload);
+      logLocalAudit("SAVE_MOVEMENT_RULES", `Rule=${rule}, AlertMins=${mins}`);
+      notifyPopup("✅ Exit Alert Rules Updated!", `<p>Campus Exit Guard: <strong>${rule}</strong> | High Alert after: <strong>${mins} minutes</strong>.</p>`);
+      renderAdmDashboard();
+    } else {
+      notifyToast(`❌ Failed to save rules: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  function convert24To12Time(hhmm) {
+    const m = String(hhmm || "").match(/^(\d{1,2}):(\d{2})/);
+    if (!m) return hhmm;
+    let h = parseInt(m[1], 10);
+    const mins = m[2];
+    const ap = h >= 12 ? "PM" : "AM";
+    h = h % 12 || 12;
+    return `${String(h).padStart(2, "0")}:${mins} ${ap}`;
+  }
+
+  async function submitAdminBackfillPunch() {
+    const empCode = String(document.getElementById("bfEmp")?.value || "").trim().toUpperCase();
+    const dateVal = String(document.getElementById("bfDate")?.value || "").trim();
+    const typeVal = String(document.getElementById("bfType")?.value || "IN").trim().toUpperCase();
+    const rawTime = String(document.getElementById("bfTime")?.value || "").trim();
+    const remark = String(document.getElementById("bfRemark")?.value || "Admin manual backfill").trim();
+    const fileInput = document.getElementById("bfPhoto");
+    const statusEl = document.getElementById("bfStatusMsg");
+    const btn = document.getElementById("bfSubmitBtn");
+
+    if (!empCode || !dateVal || !rawTime) {
+      return alert("Please select Staff, Date, and Time.");
+    }
+    const emp = findEmployeeSafe(empCode);
+    const formattedTime = convert24To12Time(rawTime);
+
+    let photoBase64 = "";
+    if (fileInput && fileInput.files && fileInput.files[0] && typeof global.compressImageFile === "function") {
+      try {
+        photoBase64 = await global.compressImageFile(
+          fileInput.files[0],
+          420,
+          0.72,
+          `ADMIN • ${empCode} • ${dateVal} ${formattedTime}`
+        );
+      } catch (err) {
+        return alert(`Photo error: ${err.message}`);
+      }
+    }
+
+    if (btn) btn.disabled = true;
+    if (statusEl) {
+      statusEl.style.color = "#2563eb";
+      statusEl.textContent = "⏳ Saving record to Google Cloud...";
+    }
+
+    const payload = {
+      action: "ADMIN_ADD_ATTENDANCE",
+      empId: empCode,
+      empName: (emp && emp.Full_Name) || empCode,
+      department: (emp && emp.Department) || "Staff",
+      date: dateVal,
+      time: formattedTime,
+      type: typeVal,
+      gps: "ADMIN_MANUAL",
+      distance: 0,
+      photoBase64,
+      remark,
+      source: "ADMIN_BACKFILL"
+    };
+
+    try {
+      const res = await safePostCloud(payload, uniqueKey("ADMIN_BACKFILL"));
+      if (!res.ok) {
+        if (statusEl) {
+          statusEl.style.color = "#dc2626";
+          statusEl.textContent = `❌ Save failed: ${res.error || "Unknown server error"}`;
+        }
+        return;
+      }
+
+      if (!Array.isArray(cloud().attendance)) cloud().attendance = [];
+      cloud().attendance.push({
+        ID: "ATT-ADM-" + Date.now(),
+        Date: dateVal,
+        Emp_Code: empCode,
+        Full_Name: payload.empName,
+        Department: payload.department,
+        Type: typeVal,
+        Time: formattedTime,
+        GPS_Dist_m: 0,
+        GPS_Coords: "ADMIN_MANUAL",
+        OT_Hours: 0,
+        OT_Status: "",
+        Photo_URL: res.photoUrl || photoBase64 || "",
+        Source: "ADMIN_BACKFILL",
+        Remark: remark
+      });
+      logLocalAudit("ADMIN_BACKFILL", `${empCode} ${dateVal} ${typeVal} ${formattedTime}`);
+      notifyPopup(
+        "✅ Backfill Record Saved!",
+        `<p><strong>${esc(payload.empName)}</strong> (${esc(empCode)})</p>
+         <p>Date: <strong>${esc(dateVal)}</strong> | ${esc(typeVal)} at <strong>${esc(formattedTime)}</strong> ${renderTimingBadge(formattedTime, typeVal)}</p>
+         ${res.offline ? '<p style="color:#b45309;font-size:0.8rem;">Offline — queued safely.</p>' : '<p style="color:#15803d;font-size:0.8rem;">Synced to Google Sheet & all tabs updated!</p>'}`
+      );
+      renderAdminAll();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 3. MODULE 2: APPROVALS & REGULARIZATION (4 LAYERS)
+  // ------------------------------------------------------------------------
+  function renderAdmApprovals() {
+    const box = document.getElementById("page-adm-approvals");
+    if (!box) return;
+
+    const layer = ADMIN_STATE.layers.approvals;
+    const tab = ADMIN_STATE.approvalTab;
+    const q = ADMIN_STATE.approvalQuery.trim().toLowerCase();
+
+    const filterList = (list, stFn, txtFn) =>
+      list.filter(item => {
+        const st = String(stFn(item) || "PENDING").toUpperCase();
+        if (tab !== "ALL" && st !== tab) return false;
+        if (q && !txtFn(item).toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+    const allLeaves = (cloud().leaves || []).map((item, idx) => ({ item, idx })).reverse();
+    const allMissed = (cloud().missedPunch || []).map((item, idx) => ({ item, idx })).reverse();
+    const allOt = (cloud().attendance || [])
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => parseFloat(item.OT_Hours || 0) > 0 || String(item.OT_Status || "").toUpperCase() === "PENDING")
+      .reverse();
+
+    const leaves = filterList(allLeaves, x => x.item.Status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || x.item.Full_Name || ""} ${x.item.Reason || ""}`);
+    const missed = filterList(allMissed, x => x.item.Status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || ""} ${x.item.Reason || ""}`);
+    const otLogs = filterList(allOt, x => x.item.OT_Status || "PENDING", x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || x.item.Emp_Name || ""}`);
+
+    const pendLv = allLeaves.filter(x => String(x.item.Status || "PENDING").toUpperCase() === "PENDING").length;
+    const pendMp = allMissed.filter(x => String(x.item.Status || "PENDING").toUpperCase() === "PENDING").length;
+    const pendOt = allOt.filter(x => String(x.item.OT_Status || "PENDING").toUpperCase() === "PENDING").length;
+    const statusPill = st => (st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber");
+
+    let contentHtml = "";
+    if (layer === "leaves") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>📝 Leave Requests (${leaves.length})</span>
+            ${pendLv > 1 ? `<button class="btn btn-green btn-sm" data-app-action="bulk-leaves">✔ Bulk Approve Pending (${pendLv})</button>` : ""}
+          </div>
+          ${
+            leaves.length === 0
+              ? `<p style="color:#64748b;font-size:0.85rem;">No leave applications found in "${esc(tab)}" filter.</p>`
+              : `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Dates</th><th>Balance</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody>
+                      ${leaves
+                        .map(({ item: l, idx }) => {
+                          const st = String(l.Status || "PENDING").toUpperCase();
+                          const fromD = l.From_Date || l.From || "";
+                          const toD = l.To_Date || l.To || fromD;
+                          const emp = findEmployeeSafe(l.Emp_Code);
+                          const bal = emp ? `PL:${emp.PL ?? 0} CL:${emp.CL ?? 0} SL:${emp.SL ?? 0}` : "-";
+                          return `
+                            <tr>
+                              <td><strong>${esc(l.Emp_Code || "-")}</strong></td>
+                              <td>${esc(l.Emp_Name || l.Full_Name || "-")}</td>
+                              <td>${esc(l.Type || l.Leave_Type || "-")} <span class="pill pill-blue">${calcLeaveDays(fromD, toD)}d</span></td>
+                              <td>${esc(fromD || "-")} → ${esc(toD || "-")}</td>
+                              <td style="font-size:0.74rem;color:#475569;">${esc(bal)}</td>
+                              <td>${esc(l.Reason || "-")}</td>
+                              <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
+                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-leave-idx="${idx}" data-status="APPROVED">✔</button> <button class="btn btn-danger btn-sm" data-leave-idx="${idx}" data-status="REJECTED">✖</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                            </tr>
+                          `;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
+    } else if (layer === "missed") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header"><span>⏱️ Missed Punch Correction Requests (${missed.length})</span></div>
+          ${
+            missed.length === 0
+              ? `<p style="color:#64748b;font-size:0.85rem;">No missed punch requests found in "${esc(tab)}" filter.</p>`
+              : `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Date</th><th>Code</th><th>Name</th><th>Type</th><th>Requested Time</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody>
+                      ${missed
+                        .map(({ item: m, idx }) => {
+                          const st = String(m.Status || "PENDING").toUpperCase();
+                          return `
+                            <tr>
+                              <td>${esc(m.Date || "-")}</td>
+                              <td><strong>${esc(m.Emp_Code || "-")}</strong></td>
+                              <td>${esc(m.Emp_Name || "-")}</td>
+                              <td><span class="pill pill-blue">${esc(m.Type || "-")}</span></td>
+                              <td><strong>${esc(m.Time || "-")}</strong></td>
+                              <td>${esc(m.Reason || "-")}</td>
+                              <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
+                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-missed-idx="${idx}" data-status="APPROVED">✔</button> <button class="btn btn-danger btn-sm" data-missed-idx="${idx}" data-status="REJECTED">✖</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                            </tr>
+                          `;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
+    } else if (layer === "ot") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header"><span>⏳ Overtime (OT) Sanction Control (${otLogs.length})</span></div>
+          ${
+            otLogs.length === 0
+              ? `<p style="color:#64748b;font-size:0.85rem;">No overtime records found in "${esc(tab)}" filter.</p>`
+              : `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Date</th><th>Code</th><th>Name</th><th>OT Hours</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody>
+                      ${otLogs
+                        .map(({ item: r, idx }) => {
+                          const st = String(r.OT_Status || "PENDING").toUpperCase();
+                          return `
+                            <tr>
+                              <td>${esc(r.Date || "-")}</td>
+                              <td><strong>${esc(r.Emp_Code || "-")}</strong></td>
+                              <td>${esc(r.Full_Name || r.Emp_Name || "-")}</td>
+                              <td><strong>${esc(r.OT_Hours || 0)} hrs</strong></td>
+                              <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
+                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-ot-idx="${idx}" data-status="APPROVED">Approve</button> <button class="btn btn-danger btn-sm" data-ot-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                            </tr>
+                          `;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
+    } else {
+      const appLv = allLeaves.filter(x => String(x.item.Status || "").toUpperCase() === "APPROVED").length;
+      const rejLv = allLeaves.filter(x => String(x.item.Status || "").toUpperCase() === "REJECTED").length;
+      const totalOtHrs = allOt
+        .filter(x => String(x.item.OT_Status || "").toUpperCase() === "APPROVED")
+        .reduce((acc, x) => acc + (parseFloat(x.item.OT_Hours || 0) || 0), 0);
+      contentHtml = `
+        <div class="stats-row">
+          <div class="stat-card" style="border-left-color:var(--green);"><h3>${appLv}</h3><p>Total Approved Leaves</p></div>
+          <div class="stat-card" style="border-left-color:var(--danger);"><h3>${rejLv}</h3><p>Rejected Leaves</p></div>
+          <div class="stat-card" style="border-left-color:var(--amber);"><h3>${pendMp}</h3><p>Pending Missed Punches</p></div>
+          <div class="stat-card" style="border-left-color:var(--blue);"><h3>${totalOtHrs.toFixed(1)}h</h3><p>Sanctioned OT Hours</p></div>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("approvals", [
+        { id: "leaves", label: `📝 Layer 1: Leaves (${pendLv})` },
+        { id: "missed", label: `⏱️ Layer 2: Missed Punch (${pendMp})` },
+        { id: "ot", label: `⏳ Layer 3: Overtime (${pendOt})` },
+        { id: "insights", label: "📈 Layer 4: Approval Insights" }
+      ])}
+      <div class="card">
+        <div class="adm-tabs">
+          ${["PENDING", "ALL", "APPROVED", "REJECTED"]
+            .map(t => `<button class="adm-tab ${tab === t ? "active" : ""}" data-app-tab="${t}">${t}</button>`)
+            .join("")}
+        </div>
+        <div class="adm-toolbar" style="margin-bottom:0;">
+          <input id="appSearch" placeholder="🔍 Search Employee Code, Name or Reason..." value="${esc(ADMIN_STATE.approvalQuery)}">
+        </div>
+      </div>
+      ${contentHtml}
+    `;
+
+    box.onclick = async e => {
+      const layerBtn = e.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmApprovals();
+        return;
+      }
+      const tabBtn = e.target.closest("[data-app-tab]");
+      if (tabBtn) {
+        ADMIN_STATE.approvalTab = tabBtn.getAttribute("data-app-tab");
+        renderAdmApprovals();
+        return;
+      }
+      if (e.target.closest("[data-app-action='bulk-leaves']")) {
+        await bulkApprovePendingLeaves();
+        return;
+      }
+      const lvBtn = e.target.closest("[data-leave-idx]");
+      if (lvBtn) {
+        const item = (cloud().leaves || [])[Number(lvBtn.getAttribute("data-leave-idx"))];
+        if (item) await decideLeave(item.Emp_Code, item.From_Date || item.From, lvBtn.getAttribute("data-status"), item);
+        return;
+      }
+      const mpBtn = e.target.closest("[data-missed-idx]");
+      if (mpBtn) {
+        const item = (cloud().missedPunch || [])[Number(mpBtn.getAttribute("data-missed-idx"))];
+        if (item) await decideMissedPunch(item, mpBtn.getAttribute("data-status"));
+        return;
+      }
+      const otBtn = e.target.closest("[data-ot-idx]");
+      if (otBtn) {
+        const item = (cloud().attendance || [])[Number(otBtn.getAttribute("data-ot-idx"))];
+        if (item) await decideOT(item.Emp_Code, item.Date, otBtn.getAttribute("data-status"), item);
+      }
+    };
+
+    const searchEl = document.getElementById("appSearch");
+    if (searchEl) {
+      searchEl.addEventListener("input", ev => {
+        ADMIN_STATE.approvalQuery = ev.target.value;
+        renderAdmApprovals();
+        restoreInputFocus("appSearch");
+      });
+    }
+  }
+
+  async function decideLeave(empId, fromDate, status, leaveObj) {
+    const res = await safePostCloud({ action: "UPDATE_LEAVE_STATUS", empId, fromDate, status }, uniqueKey(`LV_${empId}_${status}`));
+    if (res.ok) {
+      const target =
+        leaveObj ||
+        (cloud().leaves || []).find(
+          l => String(l.Emp_Code || "") === String(empId || "") && String(l.From_Date || l.From || "") === String(fromDate || "")
+        );
+      if (target) target.Status = status;
+      logLocalAudit("LEAVE_" + status, `${empId} (${fromDate})`);
+      notifyToast(`✅ Leave marked as ${status}.`);
+      renderAdmApprovals();
+      renderAdmDashboard();
+    } else {
+      notifyToast(`❌ Failed to update leave: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  async function bulkApprovePendingLeaves() {
+    const pending = (cloud().leaves || []).filter(l => String(l.Status || "PENDING").toUpperCase() === "PENDING");
+    if (pending.length === 0) return;
+    const ok = await confirmCriticalAction("Bulk Approve Leaves", `Approve all ${pending.length} pending leave applications?`, false);
+    if (!ok) return;
+
+    let success = 0;
+    for (const l of pending) {
+      const fromDate = l.From_Date || l.From || "";
+      const res = await safePostCloud({ action: "UPDATE_LEAVE_STATUS", empId: l.Emp_Code, fromDate, status: "APPROVED" }, uniqueKey(`LV_BULK_${l.Emp_Code}`));
+      if (res.ok) {
+        l.Status = "APPROVED";
+        success++;
+      }
+    }
+    logLocalAudit("BULK_LEAVE_APPROVE", `Approved ${success}/${pending.length} pending leaves`);
+    notifyToast(`✅ Bulk approved ${success} of ${pending.length} leaves.`);
+    renderAdmApprovals();
+    renderAdmDashboard();
+  }
+
+  async function decideMissedPunch(missedObj, status) {
+    const res = await safePostCloud(
+      {
+        action: "UPDATE_MISSED_PUNCH_STATUS",
+        empId: missedObj.Emp_Code,
+        date: missedObj.Date,
+        type: missedObj.Type,
+        time: missedObj.Time,
+        status
+      },
+      uniqueKey(`MP_${missedObj.Emp_Code}_${status}`)
+    );
+    if (res.ok) {
+      missedObj.Status = status;
+      logLocalAudit("MISSED_PUNCH_" + status, `${missedObj.Emp_Code} on ${missedObj.Date} (${missedObj.Type} ${missedObj.Time})`);
+      notifyToast(`✅ Missed Punch marked as ${status}.`);
+      renderAdmApprovals();
+      renderAdmDashboard();
+    } else {
+      notifyToast(`❌ Failed to update Missed Punch: ${res.error || "Backend handler required"}`);
+    }
+  }
+
+  async function decideOT(empId, date, status, rowObj) {
+    const res = await safePostCloud({ action: "UPDATE_OT_STATUS", empId, date, status }, uniqueKey(`OT_${empId}_${status}`));
+    if (res.ok) {
+      const target =
+        rowObj ||
+        (cloud().attendance || []).find(r => String(r.Emp_Code || "") === String(empId || "") && String(r.Date || "") === String(date || ""));
+      if (target) target.OT_Status = status;
+      logLocalAudit("OT_" + status, `${empId} on ${date}`);
+      notifyToast(`✅ Overtime marked as ${status}.`);
+      renderAdmApprovals();
+      renderAdmDashboard();
+    } else {
+      notifyToast(`❌ Failed to update OT: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 4. MODULE 3: STAFF MASTER & LIFECYCLE (4 LAYERS)
+  // ------------------------------------------------------------------------
+  function generateStrongPin(len = 4) {
+    const buf = new Uint32Array(len);
+    if (global.crypto && global.crypto.getRandomValues) global.crypto.getRandomValues(buf);
+    else for (let i = 0; i < len; i++) buf[i] = Math.floor(Math.random() * 10);
+    let pin = "";
+    for (let i = 0; i < len; i++) pin += String(buf[i] % 10);
+    return WEAK_PINS.has(pin) ? generateStrongPin(len) : pin;
+  }
+
+  function renderAdmStaff() {
+    const box = document.getElementById("page-adm-staff");
+    if (!box) return;
+
+    const layer = ADMIN_STATE.layers.staff;
+    const emps = cloud().employees || [];
+    const depts = getDepartments();
+    const q = ADMIN_STATE.staffQuery.trim().toLowerCase();
+
+    const filtered = emps.filter(e => {
+      if (ADMIN_STATE.staffDept !== "ALL" && String(e.Department || "") !== ADMIN_STATE.staffDept) return false;
+      if (ADMIN_STATE.staffStatus !== "ALL" && String(e.Status || "Active").toLowerCase() !== ADMIN_STATE.staffStatus.toLowerCase()) return false;
+      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""} ${e.Mobile || ""}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const weakList = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active" && WEAK_PINS.has(String(e.PIN || "")));
+    const adminList = emps.filter(e => String(e.Role || "").toLowerCase() === "admin");
+
+    let contentHtml = "";
+    if (layer === "directory") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>👥 Staff Directory (${filtered.length} / ${emps.length})</span>
+            <button class="btn btn-primary btn-sm" data-set-layer="staff:form">➕ Add New Staff</button>
+          </div>
+          <div class="adm-toolbar">
+            <input id="stSearch" placeholder="🔍 Search Code, Name, Dept, Mobile..." value="${esc(ADMIN_STATE.staffQuery)}">
+            <select id="stDeptFilter">
+              <option value="ALL">All Departments</option>
+              ${depts.map(d => `<option value="${esc(d)}" ${ADMIN_STATE.staffDept === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
+            </select>
+            <select id="stStatusFilter">
+              <option value="ALL" ${ADMIN_STATE.staffStatus === "ALL" ? "selected" : ""}>All Status</option>
+              <option value="Active" ${ADMIN_STATE.staffStatus === "Active" ? "selected" : ""}>Active</option>
+              <option value="Inactive" ${ADMIN_STATE.staffStatus === "Inactive" ? "selected" : ""}>Inactive</option>
+            </select>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Photo</th><th>Code & Name</th><th>Department / Mobile</th><th>Role & Status</th><th>Leave Balance</th><th>Actions</th></tr></thead>
+              <tbody>
+                ${
+                  filtered.length === 0
+                    ? `<tr><td colspan="6" style="text-align:center;color:#64748b;">No matching staff members found.</td></tr>`
+                    : filtered
+                        .map(e => {
+                          const pUrl = safeUrl(e.Photo_URL);
+                          const initial = esc(String(e.Full_Name || "S")[0]).toUpperCase();
+                          const isActive = String(e.Status || "Active").toLowerCase() === "active";
+                          const isWeak = WEAK_PINS.has(String(e.PIN || ""));
+                          return `
+                            <tr>
+                              <td>${pUrl ? `<img src="${esc(pUrl)}" class="avatar">` : `<div class="avatar">${initial}</div>`}</td>
+                              <td><strong>${esc(e.Emp_Code)}</strong><br><span style="font-size:0.78rem;">${esc(e.Full_Name || "-")}</span></td>
+                              <td>${esc(e.Department || "-")}<br><span style="font-size:0.72rem;color:#64748b;">${esc(e.Mobile || "-")}</span></td>
+                              <td>
+                                <span class="pill pill-blue">${esc(e.Role || "Staff")}</span>
+                                <span class="pill ${isActive ? "pill-green" : "pill-red"}">${esc(e.Status || "Active")}</span>
+                                ${isWeak ? `<br><span class="adm-badge-warn">Weak PIN</span>` : ""}
+                              </td>
+                              <td><span class="pill pill-blue">PL:${esc(e.PL ?? 0)} CL:${esc(e.CL ?? 0)} SL:${esc(e.SL ?? 0)}</span></td>
+                              <td>
+                                <button class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">Edit</button>
+                                <button class="btn btn-outline btn-sm" data-staff-cal="${esc(e.Emp_Code)}">📆 Calendar</button>
+                              </td>
+                            </tr>
+                          `;
+                        })
+                        .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (layer === "form") {
+      contentHtml = `
+        <div class="card" style="max-width:740px;">
+          <div class="card-header">
+            <span>➕ Add / Update Staff Profile</span>
+            <button class="btn btn-outline btn-sm" id="stClearBtn">🧹 Clear Form</button>
+          </div>
+          <div class="row-2">
+            <div><label>Employee Code *</label><input id="stCode" placeholder="Example: EMP102"></div>
+            <div><label>Full Name *</label><input id="stName" placeholder="Employee full name"></div>
+          </div>
+          <div class="row-2">
+            <div><label>Department</label><input id="stDept" placeholder="Teaching / Admin / Accounts"></div>
+            <div><label>Mobile Number (10 digits)</label><input id="stMob" maxlength="10" inputmode="numeric" placeholder="9876543210"></div>
+          </div>
+          <div class="row-3">
+            <div>
+              <label>Security PIN (4-6 digits) *</label>
+              <div style="display:flex;gap:4px;">
+                <input id="stPin" type="password" inputmode="numeric" maxlength="6" placeholder="Strong PIN" style="flex:1;">
+                <button type="button" class="btn btn-outline btn-sm" id="stTogglePin" title="Show/Hide PIN">👁️</button>
+                <button type="button" class="btn btn-outline btn-sm" id="stGenPin" title="Generate Strong PIN">🎲</button>
+              </div>
+            </div>
+            <div><label>Role</label><select id="stRole"><option value="Staff">Staff</option><option value="Admin">Admin</option></select></div>
+            <div><label>Account Status</label><select id="stStatus"><option value="Active">Active</option><option value="Inactive">Inactive</option></select></div>
+          </div>
+          <div class="row-3">
+            <div><label>PL Quota</label><input id="stPL" type="number" min="0" value="15"></div>
+            <div><label>CL Quota</label><input id="stCL" type="number" min="0" value="8"></div>
+            <div><label>SL Quota</label><input id="stSL" type="number" min="0" value="6"></div>
+          </div>
+          <label>Employee Photo (Max 5MB, PNG/JPEG/WEBP)</label>
+          <input id="stPhoto" type="file" accept="image/png,image/jpeg,image/webp">
+          <button class="btn btn-primary btn-block" id="stSaveBtn">💾 Save / Update Staff Member</button>
+        </div>
+      `;
+    } else if (layer === "quotas") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header"><span>📊 Leave Quota & Balance Overview</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>PL</th><th>CL</th><th>SL</th><th>Total</th><th>Quick Edit</th></tr></thead>
+              <tbody>
+                ${emps
+                  .map(e => {
+                    const pl = Number(e.PL ?? 0);
+                    const cl = Number(e.CL ?? 0);
+                    const sl = Number(e.SL ?? 0);
+                    return `
+                      <tr>
+                        <td><strong>${esc(e.Emp_Code)}</strong></td>
+                        <td>${esc(e.Full_Name || "-")}</td>
+                        <td>${esc(e.Department || "-")}</td>
+                        <td>${pl}</td><td>${cl}</td><td>${sl}</td>
+                        <td><strong>${pl + cl + sl}</strong></td>
+                        <td><button class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">Adjust</button></td>
+                      </tr>
+                    `;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (layer === "security") {
+      contentHtml = `
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span>⚠️ Weak / Default PIN Scanner (${weakList.length})</span></div>
+            ${
+              weakList.length === 0
+                ? `<p style="color:#16a34a;font-size:0.84rem;font-weight:700;">✅ All active staff members have non-trivial PINs.</p>`
+                : `
+                  <div class="table-wrap">
+                    <table style="min-width:100%;">
+                      <thead><tr><th>Code</th><th>Name</th><th>Action</th></tr></thead>
+                      <tbody>
+                        ${weakList.map(e => `<tr><td><strong>${esc(e.Emp_Code)}</strong></td><td>${esc(e.Full_Name || "-")}</td><td><button class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">Fix PIN</button></td></tr>`).join("")}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+            }
+          </div>
+          <div class="card">
+            <div class="card-header"><span>👑 Admin Privilege Roster (${adminList.length})</span></div>
+            <div class="table-wrap">
+              <table style="min-width:100%;">
+                <thead><tr><th>Code</th><th>Name</th><th>Status</th></tr></thead>
+                <tbody>
+                  ${adminList.map(a => `<tr><td><strong>${esc(a.Emp_Code)}</strong></td><td>${esc(a.Full_Name || "-")}</td><td><span class="pill ${String(a.Status || "Active").toLowerCase() === "active" ? "pill-green" : "pill-red"}">${esc(a.Status || "Active")}</span></td></tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (layer === "qr") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>📱 Printable Staff QR Code Badges (${emps.length})</span>
+            <button type="button" class="btn btn-dark btn-sm" id="printQrBadgesBtn">🖨️ Print All Badges</button>
+          </div>
+          <p style="font-size:0.8rem;color:#64748b;margin:0 0 12px;">
+            Print these badges for staff without smartphones. Scan using <strong>Shared Kiosk → QR + Face (40m)</strong> for instant face-verified punch!
+          </p>
+          <div id="qrBadgesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:12px;">
+            ${emps.map(e => {
+              const code = String(e.Emp_Code || "").toUpperCase();
+              const qrPayload = encodeURIComponent(`GURUKUL:${code}`);
+              const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${qrPayload}`;
+              const pUrl = safeUrl(e.Photo_URL);
+              return `
+                <div style="border:2px solid #0f172a;border-radius:12px;padding:12px;text-align:center;background:#fff;page-break-inside:avoid;">
+                  <img src="icons/gurukul-emblem.png" alt="Logo" style="width:36px;height:36px;object-fit:contain;margin:0 auto 4px;display:block;border-radius:8px;">
+                  <div style="font-size:0.62rem;font-weight:800;color:#b91c1c;letter-spacing:0.5px;">SHREE SWAMINARAYAN GURUKUL</div>
+                  ${pUrl ? `<img src="${esc(pUrl)}" alt="" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:6px auto 4px;display:block;">` : ""}
+                  <img src="${qrSrc}" alt="QR ${esc(code)}" style="width:130px;height:130px;margin:4px auto;display:block;border:1px solid #e2e8f0;border-radius:8px;padding:4px;" />
+                  <div style="font-weight:900;font-size:0.95rem;color:#0f172a;">${esc(e.Full_Name || code)}</div>
+                  <div style="font-size:0.78rem;font-weight:800;color:#2563eb;">${esc(code)}</div>
+                  <div style="font-size:0.7rem;color:#64748b;">${esc(e.Department || "Staff")}</div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("staff", [
+        { id: "directory", label: `👥 Layer 1: Directory (${emps.length})` },
+        { id: "form", label: "➕ Layer 2: Add / Edit Staff" },
+        { id: "quotas", label: "🎟️ Layer 3: Leave Quotas" },
+        { id: "security", label: `🔐 Layer 4: Access & PIN Audit (${weakList.length})` },
+        { id: "qr", label: `📱 Layer 5: QR Badges (${emps.length})` }
+      ])}
+      ${contentHtml}
+    `;
+
+    box.onclick = ev => {
+      const layerBtn = ev.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmStaff();
+        return;
+      }
+      const editBtn = ev.target.closest("[data-staff-edit]");
+      if (editBtn) {
+        const code = editBtn.getAttribute("data-staff-edit");
+        ADMIN_STATE.layers.staff = "form";
+        renderAdmStaff();
+        prefillStaffEdit(code);
+        return;
+      }
+      const calBtn = ev.target.closest("[data-staff-cal]");
+      if (calBtn) {
+        ADMIN_STATE.calendar.empCode = String(calBtn.getAttribute("data-staff-cal") || "").toUpperCase();
+        ADMIN_STATE.layers.dash = "calendar";
+        renderAdmDashboard();
+        if (typeof global.showPage === "function") global.showPage("adm-dash");
+      }
+    };
+
+    const stSearch = document.getElementById("stSearch");
+    if (stSearch) {
+      stSearch.addEventListener("input", ev => {
+        ADMIN_STATE.staffQuery = ev.target.value;
+        renderAdmStaff();
+        restoreInputFocus("stSearch");
+      });
+    }
+    const stDeptF = document.getElementById("stDeptFilter");
+    if (stDeptF) stDeptF.addEventListener("change", ev => { ADMIN_STATE.staffDept = ev.target.value; renderAdmStaff(); });
+    const stStatF = document.getElementById("stStatusFilter");
+    if (stStatF) stStatF.addEventListener("change", ev => { ADMIN_STATE.staffStatus = ev.target.value; renderAdmStaff(); });
+    const printQrBtn = document.getElementById("printQrBadgesBtn");
+    if (printQrBtn) {
+      printQrBtn.addEventListener("click", () => {
+        const grid = document.getElementById("qrBadgesGrid");
+        if (!grid) return;
+        const w = window.open("", "_blank", "width=850,height=650");
+        if (!w) return alert("Allow popups to print QR badges.");
+        w.document.write(`<!DOCTYPE html><html><head><title>Staff QR Badges</title><style>body{font-family:sans-serif;padding:16px;}</style></head><body><h2 style="text-align:center;">Shree Swaminarayan Gurukul International School, Bharuch — Staff QR Badges</h2>${grid.outerHTML}<script>setTimeout(()=>window.print(),600);<\/script></body></html>`);
+        w.document.close();
+      });
+    }
+
+    const togglePin = document.getElementById("stTogglePin");
+    if (togglePin) togglePin.addEventListener("click", () => {
+      const inp = document.getElementById("stPin");
+      inp.type = inp.type === "password" ? "text" : "password";
+    });
+    const genPin = document.getElementById("stGenPin");
+    if (genPin) genPin.addEventListener("click", () => {
+      const inp = document.getElementById("stPin");
+      inp.value = generateStrongPin(4);
+      inp.type = "text";
+      notifyToast("🎲 Strong 4-digit PIN generated.");
+    });
+    const clearBtn = document.getElementById("stClearBtn");
+    if (clearBtn) clearBtn.addEventListener("click", clearStaffForm);
+    const saveBtn = document.getElementById("stSaveBtn");
+    if (saveBtn) saveBtn.addEventListener("click", saveStaffMember);
+  }
+
+  function clearStaffForm() {
+    ["stCode", "stName", "stDept", "stMob", "stPin"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
+    const stPhoto = document.getElementById("stPhoto");
+    if (stPhoto) stPhoto.value = "";
+    if (document.getElementById("stRole")) document.getElementById("stRole").value = "Staff";
+    if (document.getElementById("stStatus")) document.getElementById("stStatus").value = "Active";
+    if (document.getElementById("stPL")) document.getElementById("stPL").value = 15;
+    if (document.getElementById("stCL")) document.getElementById("stCL").value = 8;
+    if (document.getElementById("stSL")) document.getElementById("stSL").value = 6;
+  }
+
+  function prefillStaffEdit(code) {
+    const e = findEmployeeSafe(code);
+    if (!e) return;
+    if (document.getElementById("stCode")) document.getElementById("stCode").value = e.Emp_Code || "";
+    if (document.getElementById("stName")) document.getElementById("stName").value = e.Full_Name || "";
+    if (document.getElementById("stDept")) document.getElementById("stDept").value = e.Department || "";
+    if (document.getElementById("stMob")) document.getElementById("stMob").value = e.Mobile || "";
+    if (document.getElementById("stPin")) document.getElementById("stPin").value = e.PIN || "";
+    if (document.getElementById("stRole")) document.getElementById("stRole").value = e.Role || "Staff";
+    if (document.getElementById("stStatus")) document.getElementById("stStatus").value = e.Status || "Active";
+    if (document.getElementById("stPL")) document.getElementById("stPL").value = e.PL ?? 0;
+    if (document.getElementById("stCL")) document.getElementById("stCL").value = e.CL ?? 0;
+    if (document.getElementById("stSL")) document.getElementById("stSL").value = e.SL ?? 0;
+    notifyToast(`✏️ Loaded ${e.Full_Name}'s profile.`);
+  }
+
+  async function saveStaffMember() {
+    const empId = document.getElementById("stCode").value.trim().toUpperCase();
+    const fullName = document.getElementById("stName").value.trim();
+    const department = document.getElementById("stDept").value.trim();
+    const mobile = document.getElementById("stMob").value.trim();
+    const pin = document.getElementById("stPin").value.trim();
+    const role = document.getElementById("stRole").value;
+    const status = document.getElementById("stStatus").value;
+
+    if (!empId || !fullName) return alert("Please enter both Employee Code and Full Name.");
+    if (!/^[A-Z0-9_-]{2,20}$/.test(empId)) return alert("Employee Code must be 2–20 alphanumeric characters.");
+    if (mobile && !/^\d{10}$/.test(mobile)) return alert("Please enter a valid 10-digit mobile number.");
+    if (!/^\d{4,6}$/.test(pin)) return alert("Please enter a 4 to 6 digit numeric PIN (or click 🎲).");
+    if (getSettings().STRICT_PIN_POLICY !== "OFF" && WEAK_PINS.has(pin)) {
+      return alert("⚠️ Weak PIN blocked by SmartGuard Security Policy (e.g. 1234, 0000). Use a stronger PIN.");
+    }
+
+    const existing = findEmployeeSafe(empId);
+    if (existing && status === "Inactive" && String(existing.Status || "Active") !== "Inactive") {
+      const ok = await confirmCriticalAction("Deactivate Account", `Deactivate ${fullName} (${empId})? Login access will be revoked.`, true);
+      if (!ok) return;
+    }
+    if ((!existing || String(existing.Role) !== "Admin") && role === "Admin") {
+      const ok = await confirmCriticalAction("Grant Admin Privileges", `Assign ADMIN role to ${fullName} (${empId})?`, true);
+      if (!ok) return;
+    }
+
+    const fileInput = document.getElementById("stPhoto");
+    let photoBase64 = "";
+    if (fileInput && fileInput.files && fileInput.files[0]) {
+      const file = fileInput.files[0];
+      if (!file.type.startsWith("image/")) return alert("Only image files (PNG, JPEG, WEBP) are allowed.");
+      if (file.size > 5 * 1024 * 1024) return alert("Photo file size must be under 5 MB.");
+      notifyToast("📸 Compressing photo...");
+      photoBase64 = typeof global.compressImageFile === "function" ? await global.compressImageFile(file, 420, 0.72) : "";
+    }
+
+    const payload = {
+      action: "UPSERT_EMPLOYEE",
+      empId,
+      fullName,
+      department,
+      mobile,
+      pin,
+      role,
+      status,
+      pl: Math.max(0, Number(document.getElementById("stPL").value || 0)),
+      cl: Math.max(0, Number(document.getElementById("stCL").value || 0)),
+      sl: Math.max(0, Number(document.getElementById("stSL").value || 0)),
+      photoBase64
+    };
+
+    if (photoBase64 && typeof global.saveStaffPhotoVault === "function") {
+      await global.saveStaffPhotoVault(empId, photoBase64);
+    }
+
+    const res = await safePostCloud(payload, uniqueKey(`SAVE_EMP_${empId}`));
+    if (res.ok) {
+      if (!Array.isArray(cloud().employees)) cloud().employees = [];
+      const record = {
+        Emp_Code: empId, Full_Name: fullName, Department: department, Mobile: mobile,
+        PIN: pin, Role: role, Status: status, PL: payload.pl, CL: payload.cl, SL: payload.sl,
+        Photo_URL: res.photoUrl || (existing && existing.Photo_URL) || ""
+      };
+      if (existing) Object.assign(existing, record);
+      else cloud().employees.push(record);
+
+      logLocalAudit("UPSERT_EMPLOYEE", `${empId} (${fullName}, Role=${role}, Status=${status})`);
+      notifyPopup("✅ Staff Saved!", `<p><strong>${esc(fullName)}</strong> (${esc(empId)}) saved securely.</p>`);
+      ADMIN_STATE.layers.staff = "directory";
+      renderAdmStaff();
+      renderAdmDashboard();
+      renderAdmSettings();
+    } else {
+      notifyToast(`❌ Could not save staff: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 5. MODULE 4: COMMUNICATIONS & HELP CENTER (3 LAYERS)
+  // ------------------------------------------------------------------------
+  function renderAdmBroadcast() {
+    const box = document.getElementById("page-adm-broadcast");
+    if (!box) return;
+
+    const layer = ADMIN_STATE.layers.broadcast;
+    const emps = cloud().employees || [];
+    const depts = getDepartments();
+    const msgs = (cloud().messages || []).slice().reverse();
+
+    let contentHtml = "";
+    if (layer === "compose") {
+      const options =
+        `<option value="ALL">📢 All Active Staff (Broadcast)</option>` +
+        depts.map(d => `<option value="DEPT:${esc(d)}">🏢 Department: ${esc(d)}</option>`).join("") +
+        emps.map(e => `<option value="${esc(e.Emp_Code)}">👤 ${esc(e.Full_Name)} (${esc(e.Emp_Code)})</option>`).join("");
+
+      contentHtml = `
+        <div class="card" style="max-width:720px;">
+          <div class="card-header"><span>📢 Compose Direct Notice / Command</span></div>
+          <label>Target Audience</label>
+          <select id="msgTarget">${options}</select>
+          <div class="row-2">
+            <div>
+              <label>Priority Level</label>
+              <select id="msgPriority">
+                <option value="INFO">ℹ️ General Info</option>
+                <option value="COMMAND">⚡ Action Required / Command</option>
+                <option value="ALERT">🚨 Urgent Security / Admin Alert</option>
+              </select>
+            </div>
+            <div><label>Notice Title *</label><input id="msgTitle" maxlength="100" placeholder="Example: Update OUT punch correction"></div>
+          </div>
+          <label>Message Body *</label>
+          <textarea id="msgBody" rows="4" maxlength="800" placeholder="Write the instruction or announcement here..."></textarea>
+          <button class="btn btn-primary btn-block" id="msgSendBtn">🚀 Push Message to Staff Portal</button>
+        </div>
+      `;
+    } else if (layer === "history") {
+      const q = ADMIN_STATE.historyQuery.trim().toLowerCase();
+      const filteredMsgs = msgs.filter(m => {
+        if (ADMIN_STATE.historyPriority !== "ALL" && String(m.Priority || "INFO").toUpperCase() !== ADMIN_STATE.historyPriority) return false;
+        if (q && !`${m.Target || ""} ${m.Title || ""} ${m.Message || ""}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      contentHtml = `
+        <div class="card">
+          <div class="card-header"><span>📬 Dispatched Messages Archive (${filteredMsgs.length})</span></div>
+          <div class="adm-toolbar">
+            <input id="msgHistSearch" placeholder="🔍 Search recipient, title or text..." value="${esc(ADMIN_STATE.historyQuery)}">
+            <select id="msgHistPrio">
+              <option value="ALL" ${ADMIN_STATE.historyPriority === "ALL" ? "selected" : ""}>All Priorities</option>
+              <option value="INFO" ${ADMIN_STATE.historyPriority === "INFO" ? "selected" : ""}>INFO</option>
+              <option value="COMMAND" ${ADMIN_STATE.historyPriority === "COMMAND" ? "selected" : ""}>COMMAND</option>
+              <option value="ALERT" ${ADMIN_STATE.historyPriority === "ALERT" ? "selected" : ""}>ALERT</option>
+            </select>
+          </div>
+          ${
+            filteredMsgs.length === 0
+              ? `<p style="color:#64748b;font-size:0.84rem;">No messages match your filter.</p>`
+              : filteredMsgs
+                  .slice(0, 50)
+                  .map(m => {
+                    const prio = String(m.Priority || "INFO").toUpperCase();
+                    const pill = prio === "ALERT" ? "pill-red" : prio === "COMMAND" ? "pill-amber" : "pill-blue";
+                    return `
+                      <div style="padding:10px 0;border-bottom:1px solid #f1f5f9;font-size:0.82rem;">
+                        <span class="pill ${pill}">${esc(prio)}</span>
+                        <strong>[${esc(m.Target || "ALL")}] ${esc(m.Title || "-")}</strong>
+                        <p style="margin:4px 0 2px;color:#334155;">${esc(m.Message || "")}</p>
+                        <div style="font-size:0.7rem;color:#94a3b8;">Sent: ${esc(m.Sent_At || "-")}</div>
+                      </div>
+                    `;
+                  })
+                  .join("")
+          }
+        </div>
+      `;
+    } else {
+      contentHtml = `
+        <div class="card" style="max-width:650px;">
+          <div class="card-header"><span>💡 Ready-to-Send Administrative Templates</span></div>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <button class="btn btn-outline" data-msg-tpl="missed">⏱️ Missed Punch Correction Reminder</button>
+            <button class="btn btn-outline" data-msg-tpl="meeting">📅 Mandatory Staff Meeting Notice</button>
+            <button class="btn btn-outline" data-msg-tpl="pin">🔐 Security PIN Upgrade Notice</button>
+            <button class="btn btn-outline" data-msg-tpl="late">⚠️ Morning Punctuality Advisory</button>
+            <button class="btn btn-outline" data-msg-tpl="holiday">🎉 Upcoming School Holiday Circular</button>
+          </div>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("broadcast", [
+        { id: "compose", label: "✍️ Layer 1: Compose & Push" },
+        { id: "history", label: `📬 Layer 2: Sent History (${msgs.length})` },
+        { id: "templates", label: "💡 Layer 3: Smart Templates" }
+      ])}
+      ${contentHtml}
+    `;
+
+    box.onclick = ev => {
+      const layerBtn = ev.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmBroadcast();
+        return;
+      }
+      const tplBtn = ev.target.closest("[data-msg-tpl]");
+      if (tplBtn) {
+        const key = tplBtn.getAttribute("data-msg-tpl");
+        ADMIN_STATE.layers.broadcast = "compose";
+        renderAdmBroadcast();
+        useMsgTemplate(key);
+      }
+    };
+
+    const sendBtn = document.getElementById("msgSendBtn");
+    if (sendBtn) sendBtn.addEventListener("click", sendAdminMessage);
+    const hSearch = document.getElementById("msgHistSearch");
+    if (hSearch) {
+      hSearch.addEventListener("input", ev => {
+        ADMIN_STATE.historyQuery = ev.target.value;
+        renderAdmBroadcast();
+        restoreInputFocus("msgHistSearch");
+      });
+    }
+    const hPrio = document.getElementById("msgHistPrio");
+    if (hPrio) hPrio.addEventListener("change", ev => { ADMIN_STATE.historyPriority = ev.target.value; renderAdmBroadcast(); });
+  }
+
+  function useMsgTemplate(key) {
+    const templates = {
+      missed: { title: "Missed Punch Correction", body: "Please submit a Missed Punch Request in Upasthiti to regularize your missed IN/OUT punch." },
+      meeting: { title: "Staff Meeting Notice", body: "There is a mandatory staff briefing today at 4:00 PM in the Conference Hall. Please attend on time." },
+      pin: { title: "PIN Security Reminder", body: "Please update your account PIN in the Profile section and avoid weak PINs such as 1234 or 0000." },
+      late: { title: "Morning Punctuality Advisory", body: "Kindly record your morning IN punch before the school cutoff time." },
+      holiday: { title: "School Holiday Announcement", body: "Please check the Holiday Calendar in the app for upcoming declared school holidays." }
+    };
+    const t = templates[key];
+    if (!t) return;
+    if (document.getElementById("msgTitle")) document.getElementById("msgTitle").value = t.title;
+    if (document.getElementById("msgBody")) document.getElementById("msgBody").value = t.body;
+  }
+
+  async function sendAdminMessage() {
+    const rawTarget = document.getElementById("msgTarget").value;
+    const priority = document.getElementById("msgPriority").value;
+    const title = document.getElementById("msgTitle").value.trim();
+    const message = document.getElementById("msgBody").value.trim();
+    if (!title || !message) return alert("Please enter both Title and Message Body.");
+
+    const sentAt = new Date().toLocaleString("en-IN");
+    let targets = [rawTarget];
+    if (rawTarget.startsWith("DEPT:")) {
+      const deptName = rawTarget.slice(5);
+      const deptEmps = (cloud().employees || []).filter(
+        e => String(e.Department || "").trim() === deptName && String(e.Status || "Active").toLowerCase() === "active"
+      );
+      if (deptEmps.length === 0) return alert("No active employees found in this department.");
+      targets = deptEmps.map(e => e.Emp_Code);
+    }
+
+    let sentCount = 0;
+    for (const target of targets) {
+      const res = await safePostCloud({ action: "SEND_ADMIN_MESSAGE", target, priority, title, message, sentAt }, uniqueKey(`MSG_${target}`));
+      if (res.ok) {
+        if (!Array.isArray(cloud().messages)) cloud().messages = [];
+        cloud().messages.push({ Target: target, Priority: priority, Title: title, Message: message, Sent_At: sentAt });
+        sentCount++;
+      }
+    }
+
+    if (sentCount > 0) {
+      logLocalAudit("SEND_MESSAGE", `To=${rawTarget} (${sentCount} delivered) Title="${title}"`);
+      notifyPopup("✅ Message Dispatched!", `<p>Target: <strong>${esc(rawTarget)}</strong> (${sentCount} delivered)</p><p><strong>${esc(title)}</strong><br>${esc(message)}</p>`);
+      ADMIN_STATE.layers.broadcast = "history";
+      renderAdmBroadcast();
+    } else {
+      notifyToast("❌ Failed to send message.");
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 6. MODULE 5: RULES, SHIFTS & Z+ SECURITY SWITCHBOARD (3 LAYERS)
+  // ------------------------------------------------------------------------
+  function renderAdmFeatures() {
+    const box = document.getElementById("page-adm-features");
+    if (!box) return;
+    const s = getSettings();
+    const layer = ADMIN_STATE.layers.features;
+
+    let contentHtml = "";
+    if (layer === "toggles") {
+      contentHtml = `
+        <div class="card" style="max-width:700px;">
+          <div class="card-header"><span>🎛️ Global Attendance Module Switches</span></div>
+          <div class="row-2">
+            <div><label>📍 GPS Geo-Fence Rule</label><select id="ftGps"><option value="ON" ${s.GPS_RULE !== "OFF" ? "selected" : ""}>ON (Campus Required)</option><option value="OFF" ${s.GPS_RULE === "OFF" ? "selected" : ""}>OFF (Allow Anywhere)</option></select></div>
+            <div><label>📸 Live Selfie Requirement</label><select id="ftSelfie"><option value="ON" ${s.SELFIE_RULE !== "OFF" ? "selected" : ""}>ON (Mandatory)</option><option value="OFF" ${s.SELFIE_RULE === "OFF" ? "selected" : ""}>OFF (Optional)</option></select></div>
+            <div><label>📝 Leave Application Portal</label><select id="ftLeave"><option value="ON" ${s.LEAVE_FEATURE !== "OFF" ? "selected" : ""}>ON (Enabled)</option><option value="OFF" ${s.LEAVE_FEATURE === "OFF" ? "selected" : ""}>OFF (Disabled)</option></select></div>
+            <div><label>⏱️ Missed Punch Correction</label><select id="ftCorr"><option value="ON" ${s.CORR_FEATURE !== "OFF" ? "selected" : ""}>ON (Enabled)</option><option value="OFF" ${s.CORR_FEATURE === "OFF" ? "selected" : ""}>OFF (Disabled)</option></select></div>
+            <div><label>🧑‍💼 Face Match Check (Profile Photo)</label><select id="ftFaceRule"><option value="STRICT" ${(s.FACE_MATCH_RULE || "STRICT") === "STRICT" ? "selected" : ""}>STRICT (Block Mismatch — Recommended)</option><option value="WARN" ${s.FACE_MATCH_RULE === "WARN" ? "selected" : ""}>WARN (Log Score)</option><option value="OFF" ${s.FACE_MATCH_RULE === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>🎯 Min Face Match %</label><input id="ftFaceMin" type="number" min="20" max="95" value="${esc(s.FACE_MATCH_MIN ?? 45)}"></div>
+          </div>
+          <button class="btn btn-primary btn-block" id="ftSaveModuleBtn">⚡ Save Module Toggles</button>
+        </div>
+      `;
+    } else if (layer === "shifts") {
+      contentHtml = `
+        <div class="card" style="max-width:700px;">
+          <div class="card-header"><span>⏰ Shift Timing, Grace & Half-Day Rules</span></div>
+          <div class="row-2">
+            <div><label>Shift Start / Late Cutoff (HH:MM)</label><input id="ftLateCutoff" type="time" value="${esc(s.LATE_CUTOFF_TIME || "08:00")}"></div>
+            <div><label>Shift End / OT Starts After (HH:MM)</label><input id="ftShiftEnd" type="time" value="${esc(s.SHIFT_END_TIME || "17:30")}"></div>
+            <div><label>Grace Period (Minutes)</label><input id="ftGrace" type="number" min="0" max="60" value="${esc(s.GRACE_MINS ?? 0)}"></div>
+            <div><label>Half-Day Threshold (Hours)</label><input id="ftHalfDay" type="number" min="1" max="8" step="0.5" value="${esc(s.HALF_DAY_HOURS ?? 4)}"></div>
+            <div>
+              <label>Weekend Rule</label>
+              <select id="ftWeekend">
+                <option value="SUN" ${(s.WEEKEND_RULE || "SUN") === "SUN" ? "selected" : ""}>Sundays Only</option>
+                <option value="ALT_SAT" ${s.WEEKEND_RULE === "ALT_SAT" ? "selected" : ""}>Sundays + 2nd & 4th Saturdays</option>
+                <option value="SAT_SUN" ${s.WEEKEND_RULE === "SAT_SUN" ? "selected" : ""}>Saturdays & Sundays</option>
+              </select>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-block" id="ftSaveShiftBtn">💾 Save Shift Rules</button>
+        </div>
+      `;
+    } else {
+      contentHtml = `
+        <div class="card" style="max-width:700px;">
+          <div class="card-header"><span>🛡️ SmartGuard Multi-Layer Security Controls</span></div>
+          <div class="row-2">
+            <div>
+              <label>🔐 Admin Auto-Lock Timeout</label>
+              <select id="ftAutoLock">
+                <option value="3" ${Number(s.AUTO_LOCK_MINS) === 3 ? "selected" : ""}>3 Minutes (Strict)</option>
+                <option value="5" ${Number(s.AUTO_LOCK_MINS) === 5 ? "selected" : ""}>5 Minutes</option>
+                <option value="10" ${Number(s.AUTO_LOCK_MINS ?? 10) === 10 ? "selected" : ""}>10 Minutes (Default)</option>
+                <option value="15" ${Number(s.AUTO_LOCK_MINS) === 15 ? "selected" : ""}>15 Minutes</option>
+                <option value="0" ${Number(s.AUTO_LOCK_MINS) === 0 ? "selected" : ""}>Disabled</option>
+              </select>
+            </div>
+            <div><label>🛡️ Block Weak Staff PINs</label><select id="ftStrictPin"><option value="ON" ${s.STRICT_PIN_POLICY !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.STRICT_PIN_POLICY === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>⚠️ Critical Action PIN Confirm</label><select id="ftCritConfirm"><option value="ON" ${s.REQUIRE_ADMIN_CONFIRM !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.REQUIRE_ADMIN_CONFIRM === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>⏱️ Rapid Punch Cooldown (Mins)</label><input id="ftCooldown" type="number" min="0" max="30" value="${esc(s.PUNCH_COOLDOWN_MINS ?? 2)}"></div>
+            <div><label>📱 Server Device Lock (1 Phone = 1 Staff)</label><select id="ftDeviceLock"><option value="ON" ${s.ENABLE_SERVER_DEVICE_LOCK !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.ENABLE_SERVER_DEVICE_LOCK === "OFF" ? "selected" : ""}>OFF</option></select></div>
+          </div>
+          <button class="btn btn-primary btn-block" id="ftSaveSecBtn">🛡️ Apply SmartGuard Rules</button>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("features", [
+        { id: "toggles", label: "🎛️ Layer 1: Feature Toggles" },
+        { id: "shifts", label: "⏰ Layer 2: Shift & Attendance Rules" },
+        { id: "security", label: "🛡️ Layer 3: SmartGuard Rules" }
+      ])}
+      ${contentHtml}
+    `;
+
+    box.onclick = ev => {
+      const layerBtn = ev.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmFeatures();
+      }
+    };
+
+    const mBtn = document.getElementById("ftSaveModuleBtn");
+    if (mBtn) mBtn.addEventListener("click", () => saveFeatureFlags("modules"));
+    const shBtn = document.getElementById("ftSaveShiftBtn");
+    if (shBtn) shBtn.addEventListener("click", () => saveFeatureFlags("shifts"));
+    const scBtn = document.getElementById("ftSaveSecBtn");
+    if (scBtn) scBtn.addEventListener("click", () => saveFeatureFlags("security"));
+  }
+
+  async function saveFeatureFlags(mode = "modules") {
+    let payload = { action: "SAVE_SETTINGS" };
+    if (mode === "modules") {
+      const gpsVal = document.getElementById("ftGps").value;
+      const selfieVal = document.getElementById("ftSelfie").value;
+      if (gpsVal === "OFF" || selfieVal === "OFF") {
+        const ok = await confirmCriticalAction(
+          "Weakening Campus Security",
+          `Disabling ${gpsVal === "OFF" ? "GPS Rule" : ""} ${selfieVal === "OFF" ? "Selfie Rule" : ""} reduces attendance verification. Proceed?`,
+          true
+        );
+        if (!ok) return;
+      }
+      Object.assign(payload, {
+        GPS_RULE: gpsVal,
+        SELFIE_RULE: selfieVal,
+        LEAVE_FEATURE: document.getElementById("ftLeave").value,
+        CORR_FEATURE: document.getElementById("ftCorr").value,
+        FACE_MATCH_RULE: document.getElementById("ftFaceRule") ? document.getElementById("ftFaceRule").value : "STRICT",
+        FACE_MATCH_MIN: Number(document.getElementById("ftFaceMin") ? document.getElementById("ftFaceMin").value : 45)
+      });
+    } else if (mode === "shifts") {
+      Object.assign(payload, {
+        LATE_CUTOFF_TIME: document.getElementById("ftLateCutoff").value || "08:00",
+        SHIFT_END_TIME: document.getElementById("ftShiftEnd") ? (document.getElementById("ftShiftEnd").value || "17:30") : "17:30",
+        GRACE_MINS: Math.max(0, Number(document.getElementById("ftGrace").value || 0)),
+        HALF_DAY_HOURS: Math.max(1, Number(document.getElementById("ftHalfDay").value || 4)),
+        WEEKEND_RULE: document.getElementById("ftWeekend").value
+      });
+    } else {
+      Object.assign(payload, {
+        AUTO_LOCK_MINS: Number(document.getElementById("ftAutoLock").value ?? 10),
+        STRICT_PIN_POLICY: document.getElementById("ftStrictPin").value,
+        REQUIRE_ADMIN_CONFIRM: document.getElementById("ftCritConfirm").value,
+        PUNCH_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftCooldown").value ?? 2)),
+        ENABLE_SERVER_DEVICE_LOCK: document.getElementById("ftDeviceLock") ? document.getElementById("ftDeviceLock").value : "ON"
+      });
+    }
+
+    const res = await safePostCloud(payload, uniqueKey(`SAVE_SETTINGS_${mode.toUpperCase()}`));
+    if (res.ok) {
+      Object.assign(getSettings(), payload);
+      resetIdleTimer();
+      logLocalAudit("SAVE_SETTINGS_" + mode.toUpperCase(), JSON.stringify(payload));
+      notifyPopup("✅ Policy Updated!", "<p>Settings saved and applied across all staff portals.</p>");
+      renderAdmDashboard();
+      renderAdmSettings();
+    } else {
+      notifyToast(`❌ Failed to save settings: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 7. MODULE 6: HOLIDAY & YEAR CALENDAR MANAGER (3 LAYERS)
+  // ------------------------------------------------------------------------
+  function renderAdmHolidays() {
+    const box = document.getElementById("page-adm-holidays");
+    if (!box) return;
+
+    const layer = ADMIN_STATE.layers.holidays;
+    const holidays = (cloud().holidays || []).slice().sort((a, b) => String(a.Date || "").localeCompare(String(b.Date || "")));
+    const years = getAvailableYears();
+
+    let contentHtml = "";
+    if (layer === "manage") {
+      contentHtml = `
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span>➕ Add School Holiday</span></div>
+            <label>Date</label>
+            <input type="date" id="holDate" value="${esc(todayStr())}">
+            <label>Holiday / Festival Name</label>
+            <input id="holTitle" placeholder="Example: Diwali Break / Republic Day">
+            <button class="btn btn-primary btn-block" id="holSaveBtn">🎉 Save Holiday</button>
+          </div>
+          <div class="card">
+            <div class="card-header"><span>📋 Declared Holidays (${holidays.length})</span></div>
+            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+              <table style="min-width:100%;">
+                <thead><tr><th>Date</th><th>Holiday Name</th><th>Action</th></tr></thead>
+                <tbody>
+                  ${
+                    holidays.length === 0
+                      ? `<tr><td colspan="3" style="text-align:center;color:#64748b;">No holidays declared yet.</td></tr>`
+                      : holidays.map(h => `<tr><td><strong>${esc(h.Date)}</strong></td><td>${esc(h.Title || h.Name || "-")}</td><td><button class="btn btn-danger btn-sm" data-del-hol="${esc(h.Date)}">🗑️</button></td></tr>`).join("")
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (layer === "timeline") {
+      const yHol = holidays.filter(h => String(h.Date || "").startsWith(String(ADMIN_STATE.holidayYear)));
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>🗓️ Yearly Holiday Timeline (${ADMIN_STATE.holidayYear})</span>
+            <select id="holYearSel" style="width:auto;margin:0;">
+              ${years.map(y => `<option value="${y}" ${ADMIN_STATE.holidayYear === y ? "selected" : ""}>Year ${y}</option>`).join("")}
+            </select>
+          </div>
+          ${
+            yHol.length === 0
+              ? `<p style="color:#64748b;font-size:0.84rem;">No holidays recorded for ${ADMIN_STATE.holidayYear}.</p>`
+              : `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Month</th><th>Date</th><th>Weekday</th><th>Holiday</th></tr></thead>
+                    <tbody>
+                      ${yHol
+                        .map(h => {
+                          const d = new Date(normDate(h.Date) + "T00:00:00");
+                          const mName = Number.isNaN(d.getTime()) ? "-" : MONTH_NAMES[d.getMonth()];
+                          const wName = Number.isNaN(d.getTime()) ? "-" : WEEKDAYS[d.getDay()];
+                          return `<tr><td>${esc(mName)}</td><td><strong>${esc(h.Date)}</strong></td><td>${esc(wName)}</td><td>${esc(h.Title || h.Name || "-")}</td></tr>`;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
+    } else {
+      const y = ADMIN_STATE.holidayYear;
+      const presets = [
+        { date: `${y}-01-26`, title: "Republic Day" },
+        { date: `${y}-08-15`, title: "Independence Day" },
+        { date: `${y}-10-02`, title: "Gandhi Jayanti" },
+        { date: `${y}-12-25`, title: "Christmas" }
+      ];
+      contentHtml = `
+        <div class="card" style="max-width:650px;">
+          <div class="card-header"><span>⚡ Fixed National Holiday Presets (${y})</span></div>
+          <p style="font-size:0.82rem;color:#64748b;">Quickly populate standard annual fixed-date holidays for year ${y}:</p>
+          <div class="table-wrap">
+            <table style="min-width:100%;">
+              <thead><tr><th>Date</th><th>Title</th><th>Action</th></tr></thead>
+              <tbody>
+                ${presets
+                  .map(p => {
+                    const exists = holidays.some(h => normDate(h.Date) === p.date);
+                    return `<tr><td><strong>${p.date}</strong></td><td>${esc(p.title)}</td><td>${exists ? `<span class="adm-badge-ok">Added</span>` : `<button class="btn btn-outline btn-sm" data-preset-hol="${p.date}|${esc(p.title)}">+ Add</button>`}</td></tr>`;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("holidays", [
+        { id: "manage", label: `🎉 Layer 1: Manage (${holidays.length})` },
+        { id: "timeline", label: "🗓️ Layer 2: Yearly Timeline" },
+        { id: "presets", label: "⚡ Layer 3: Annual Presets" }
+      ])}
+      ${contentHtml}
+    `;
+
+    box.onclick = async ev => {
+      const layerBtn = ev.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmHolidays();
+        return;
+      }
+      const delBtn = ev.target.closest("[data-del-hol]");
+      if (delBtn) {
+        await deleteSchoolHoliday(delBtn.getAttribute("data-del-hol"));
+        return;
+      }
+      const preBtn = ev.target.closest("[data-preset-hol]");
+      if (preBtn) {
+        const [date, title] = preBtn.getAttribute("data-preset-hol").split("|");
+        await saveHolidayRecord(date, title);
+      }
+    };
+
+    const saveBtn = document.getElementById("holSaveBtn");
+    if (saveBtn) saveBtn.addEventListener("click", addSchoolHoliday);
+    const ySel = document.getElementById("holYearSel");
+    if (ySel) ySel.addEventListener("change", ev => { ADMIN_STATE.holidayYear = Number(ev.target.value); renderAdmHolidays(); });
+  }
+
+  async function saveHolidayRecord(date, title) {
+    const res = await safePostCloud({ action: "ADD_HOLIDAY", date, title }, uniqueKey(`HOL_${date}`));
+    if (res.ok) {
+      if (!Array.isArray(cloud().holidays)) cloud().holidays = [];
+      cloud().holidays.push({ Date: date, Title: title });
+      logLocalAudit("ADD_HOLIDAY", `${date}: ${title}`);
+      notifyToast(`✅ Holiday saved: ${date} (${title})`);
+      renderAdmHolidays();
+    } else {
+      notifyToast(`❌ Failed to save holiday: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  async function addSchoolHoliday() {
+    const date = document.getElementById("holDate").value;
+    const title = document.getElementById("holTitle").value.trim();
+    if (!date || !title) return alert("Please enter both Date and Holiday Name.");
+    const exists = (cloud().holidays || []).some(h => normDate(h.Date) === date);
+    if (exists && !confirm(`A holiday already exists on ${date}. Add anyway?`)) return;
+    await saveHolidayRecord(date, title);
+  }
+
+  async function deleteSchoolHoliday(date) {
+    const ok = await confirmCriticalAction("Delete Holiday", `Remove holiday on ${date}?`, false);
+    if (!ok) return;
+    const res = await safePostCloud({ action: "DELETE_HOLIDAY", date }, uniqueKey(`DEL_HOL_${date}`));
+    if (res.ok) {
+      cloud().holidays = (cloud().holidays || []).filter(h => String(h.Date) !== String(date));
+      logLocalAudit("DELETE_HOLIDAY", date);
+      notifyToast(`🗑️ Holiday ${date} deleted.`);
+      renderAdmHolidays();
+    } else {
+      notifyToast(`❌ Could not delete holiday: ${res.error || "Backend handler required"}`);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // 8. MODULE 7: ENTERPRISE REPORTS, ANNUAL MATRIX & EXPORTS (4 LAYERS)
+  // ------------------------------------------------------------------------
+  function computePeriodSummary(prefix, deptFilter, queryFilter) {
+    const q = String(queryFilter || "").trim().toLowerCase();
+    const emps = (cloud().employees || []).filter(e => {
+      if (deptFilter !== "ALL" && String(e.Department || "") !== deptFilter) return false;
+      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    const logs = (cloud().attendance || []).filter(r => !prefix || normDate(r.Date).startsWith(prefix));
+    const leaves = (cloud().leaves || []).filter(
+      l => String(l.Status || "").toUpperCase() === "APPROVED" && (!prefix || normDate(l.From_Date || l.From).startsWith(prefix))
+    );
+    const halfDayHrs = Number(getSettings().HALF_DAY_HOURS || 4);
+
+    return emps.map(e => {
+      const code = String(e.Emp_Code || "").toUpperCase();
+      const empLogs = logs.filter(r => String(r.Emp_Code || "").toUpperCase() === code);
+      const dayMap = new Map();
+      empLogs.forEach(r => {
+        const d = normDate(r.Date);
+        if (!d) return;
+        if (!dayMap.has(d)) dayMap.set(d, []);
+        dayMap.get(d).push(r);
+      });
+
+      let presentDays = 0;
+      let lateDays = 0;
+      let halfDays = 0;
+      let totalWorkMins = 0;
+      dayMap.forEach(dLogs => {
+        presentDays++;
+        if (dLogs.some(isPunchLate)) lateDays++;
+        const wm = computeWorkMinutesForLogs(dLogs);
+        totalWorkMins += wm;
+        const hasOut = dLogs.some(r => String(r.Type || r.Action || "").toUpperCase().includes("OUT"));
+        if (hasOut && wm > 0 && wm < halfDayHrs * 60) halfDays++;
+      });
+
+      const approvedOtHrs = empLogs
+        .filter(r => String(r.OT_Status || "").toUpperCase() === "APPROVED")
+        .reduce((acc, r) => acc + (parseFloat(r.OT_Hours || 0) || 0), 0);
+
+      const leaveDays = leaves
+        .filter(l => String(l.Emp_Code || "").toUpperCase() === code)
+        .reduce((acc, l) => acc + calcLeaveDays(l.From_Date || l.From, l.To_Date || l.To), 0);
+
+      return {
+        Emp_Code: e.Emp_Code || "",
+        Full_Name: e.Full_Name || "-",
+        Department: e.Department || "-",
+        Present_Days: presentDays,
+        Late_Days: lateDays,
+        Half_Days: halfDays,
+        Total_Work_Hours: Number((totalWorkMins / 60).toFixed(1)),
+        Approved_Leave_Days: leaveDays,
+        Approved_OT_Hours: Number(approvedOtHrs.toFixed(2)),
+        Payable_Days: Number((presentDays - halfDays * 0.5 + leaveDays).toFixed(1))
+      };
+    });
+  }
+
+  function renderAdmReports() {
+    const box = document.getElementById("page-adm-reports");
+    if (!box) return;
+
+    const layer = ADMIN_STATE.layers.reports;
+    const years = getAvailableYears();
+    const depts = getDepartments();
+    const prefix = ADMIN_STATE.reportMonth ? ymStr(ADMIN_STATE.reportYear, ADMIN_STATE.reportMonth) : String(ADMIN_STATE.reportYear);
+    const periodLabel = ADMIN_STATE.reportMonth ? `${MONTH_NAMES[ADMIN_STATE.reportMonth - 1]} ${ADMIN_STATE.reportYear}` : `Full Year ${ADMIN_STATE.reportYear}`;
+
+    const filterBar = `
+      <div class="card">
+        <div class="adm-toolbar" style="margin-bottom:0;">
+          <select id="repYear">
+            ${years.map(y => `<option value="${y}" ${ADMIN_STATE.reportYear === y ? "selected" : ""}>Year: ${y}</option>`).join("")}
+          </select>
+          <select id="repMonth">
+            <option value="0" ${ADMIN_STATE.reportMonth === 0 ? "selected" : ""}>Full Year (All 12 Months)</option>
+            ${MONTH_NAMES.map((m, i) => `<option value="${i + 1}" ${ADMIN_STATE.reportMonth === i + 1 ? "selected" : ""}>${esc(m)}</option>`).join("")}
+          </select>
+          <select id="repDept">
+            <option value="ALL">All Departments</option>
+            ${depts.map(d => `<option value="${esc(d)}" ${ADMIN_STATE.reportDept === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
+          </select>
+          <input id="repSearch" placeholder="🔍 Search Employee..." value="${esc(ADMIN_STATE.reportQuery)}">
+        </div>
+      </div>
+    `;
+
+    let contentHtml = "";
+    if (layer === "monthly") {
+      const summary = computePeriodSummary(prefix, ADMIN_STATE.reportDept, ADMIN_STATE.reportQuery);
+      contentHtml = `
+        ${filterBar}
+        <div class="card">
+          <div class="card-header">
+            <span>📊 Attendance & Payroll Matrix (${esc(periodLabel)})</span>
+            <button class="btn btn-green btn-sm" id="repQuickCsv">⬇️ Export Matrix CSV</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Code</th><th>Name</th><th>Dept</th><th>Present</th><th>Late</th><th>Half-Day</th><th>Work Hrs</th><th>Leaves</th><th>OT Hrs</th><th>Payable Days</th></tr></thead>
+              <tbody>
+                ${
+                  summary.length === 0
+                    ? `<tr><td colspan="10" style="text-align:center;color:#64748b;">No matching records.</td></tr>`
+                    : summary
+                        .map(
+                          s => `
+                            <tr>
+                              <td><strong>${esc(s.Emp_Code)}</strong></td>
+                              <td>${esc(s.Full_Name)}</td>
+                              <td>${esc(s.Department)}</td>
+                              <td><span class="pill pill-green">${s.Present_Days}</span></td>
+                              <td><span class="pill ${s.Late_Days > 0 ? "pill-amber" : "pill-blue"}">${s.Late_Days}</span></td>
+                              <td>${s.Half_Days}</td>
+                              <td>${s.Total_Work_Hours}h</td>
+                              <td>${s.Approved_Leave_Days}</td>
+                              <td>${s.Approved_OT_Hours}</td>
+                              <td><strong>${s.Payable_Days}</strong></td>
+                            </tr>
+                          `
+                        )
+                        .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (layer === "annual") {
+      const emps = (cloud().employees || []).filter(e => ADMIN_STATE.reportDept === "ALL" || String(e.Department || "") === ADMIN_STATE.reportDept);
+      const yLogs = (cloud().attendance || []).filter(r => normDate(r.Date).startsWith(String(ADMIN_STATE.reportYear)));
+      contentHtml = `
+        ${filterBar}
+        <div class="card">
+          <div class="card-header"><span>📆 ${ADMIN_STATE.reportYear} Full-Year 12-Month Breakdown (Present Days per Month)</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Code</th><th>Name</th>${SHORT_MONTHS.map(m => `<th>${m}</th>`).join("")}<th>Total</th></tr></thead>
+              <tbody>
+                ${
+                  emps.length === 0
+                    ? `<tr><td colspan="15" style="text-align:center;color:#64748b;">No employees found.</td></tr>`
+                    : emps
+                        .map(e => {
+                          const code = String(e.Emp_Code || "").toUpperCase();
+                          let yearTotal = 0;
+                          const cols = SHORT_MONTHS.map((_, i) => {
+                            const pfx = ymStr(ADMIN_STATE.reportYear, i + 1);
+                            const days = new Set(yLogs.filter(r => String(r.Emp_Code || "").toUpperCase() === code && normDate(r.Date).startsWith(pfx)).map(r => normDate(r.Date))).size;
+                            yearTotal += days;
+                            return `<td>${days || "-"}</td>`;
+                          }).join("");
+                          return `<tr><td><strong>${esc(e.Emp_Code)}</strong></td><td>${esc(e.Full_Name || "-")}</td>${cols}<td><strong>${yearTotal}</strong></td></tr>`;
+                        })
+                        .join("")
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (layer === "punctuality") {
+      const summary = computePeriodSummary(prefix, ADMIN_STATE.reportDept, ADMIN_STATE.reportQuery).sort((a, b) => b.Late_Days - a.Late_Days);
+      contentHtml = `
+        ${filterBar}
+        <div class="card">
+          <div class="card-header"><span>⏱️ Punctuality & Latecomer Ranking (${esc(periodLabel)})</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Present Days</th><th>Late Days</th><th>On-Time Rate</th></tr></thead>
+              <tbody>
+                ${summary
+                  .map(s => {
+                    const rate = s.Present_Days ? Math.round(((s.Present_Days - s.Late_Days) / s.Present_Days) * 100) : 100;
+                    return `<tr><td><strong>${esc(s.Emp_Code)}</strong></td><td>${esc(s.Full_Name)}</td><td>${esc(s.Department)}</td><td>${s.Present_Days}</td><td><span class="pill ${s.Late_Days > 0 ? "pill-red" : "pill-green"}">${s.Late_Days}</span></td><td><strong>${rate}%</strong></td></tr>`;
+                  })
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (layer === "salary") {
+      contentHtml = renderLiveSalaryLedgerHtml(filterBar, periodLabel);
+    } else {
+      contentHtml = `
+        ${filterBar}
+        <div class="card" style="max-width:700px;">
+          <div class="card-header"><span>⬇️ Secure Excel (CSV) Export Center</span></div>
+          <p style="font-size:0.82rem;color:#64748b;margin-bottom:12px;">All CSV exports include UTF-8 BOM encoding and Formula Injection Protection.</p>
+          <div class="row-2" style="margin-bottom:10px;">
+            <button class="btn btn-green" id="expAttBtn">⬇️ Raw Attendance Logs (${esc(periodLabel)})</button>
+            <button class="btn btn-primary" id="expMonthlyBtn">⬇️ Summary Payroll Matrix (${esc(periodLabel)})</button>
+          </div>
+          <div class="row-2">
+            <button class="btn btn-dark" id="expStaffBtn">⬇️ Full Staff Directory</button>
+            <button class="btn btn-outline" id="expAuditBtn">⬇️ Security Audit Logs</button>
+          </div>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("reports", [
+        { id: "monthly", label: "📊 Layer 1: Payroll Matrix" },
+        { id: "annual", label: "📆 Layer 2: 12-Month Annual Grid" },
+        { id: "punctuality", label: "⏱️ Layer 3: Punctuality Ranking" },
+        { id: "exports", label: "⬇️ Layer 4: Excel Export Center" },
+        { id: "salary", label: "💰 Layer 5: Live Salary Ledger" }
+      ])}
+      ${contentHtml}
+    `;
+
+    box.onclick = ev => {
+      const layerBtn = ev.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmReports();
+      }
+    };
+
+    const bindVal = (id, fn) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener("change", ev => { fn(ev.target.value); renderAdmReports(); });
+    };
+    bindVal("repYear", v => { ADMIN_STATE.reportYear = Number(v); });
+    bindVal("repMonth", v => { ADMIN_STATE.reportMonth = Number(v); });
+    bindVal("repDept", v => { ADMIN_STATE.reportDept = v; });
+
+    const rSearch = document.getElementById("repSearch");
+    if (rSearch) {
+      rSearch.addEventListener("input", ev => {
+        ADMIN_STATE.reportQuery = ev.target.value;
+        renderAdmReports();
+        restoreInputFocus("repSearch");
+      });
+    }
+
+    const bindClick = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
+    bindClick("repQuickCsv", exportMonthlySummaryCSV);
+    bindClick("expAttBtn", exportAttendanceCSV);
+    bindClick("expMonthlyBtn", exportMonthlySummaryCSV);
+    bindClick("expStaffBtn", exportStaffCSV);
+    bindClick("expAuditBtn", exportAuditCSV);
+    bindClick("salSaveAllBtn", saveInAppSalaryMaster);
+    bindClick("salExportCsvBtn", exportSalaryLedgerCSV);
+  }
+
+  function computeSalaryLedgerRows() {
+    const year = ADMIN_STATE.reportYear;
+    const month = ADMIN_STATE.reportMonth > 0 ? ADMIN_STATE.reportMonth : new Date().getMonth() + 1;
+    const targetYM = ymStr(year, month);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const today = todayStr();
+    const idxData = buildDayIndex();
+
+    const salMap = new Map();
+    (cloud().salaryMaster || []).forEach(r => {
+      const c = String(r.Emp_Code || "").toUpperCase().trim();
+      if (c) salMap.set(c, r);
+    });
+
+    const emps = (cloud().employees || []).filter(e => {
+      if (ADMIN_STATE.reportDept !== "ALL" && String(e.Department || "") !== ADMIN_STATE.reportDept) return false;
+      const q = (ADMIN_STATE.reportQuery || "").trim().toLowerCase();
+      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const rows = emps.map(e => {
+      const code = String(e.Emp_Code || "").toUpperCase().trim();
+      const sal = salMap.get(code) || {};
+      const monthlySalary = Math.max(0, Number(sal.Monthly_Salary || 0));
+      const basisDays = Number(sal.Basis_Days || 26) === 30 ? 30 : 26;
+      const otRate = Math.max(0, Number(sal.OT_Rate_Per_Hr || 0));
+      const advanceDed = Math.max(0, Number(sal.Advance_Deduction || 0));
+
+      let presentFull = 0, lateCount = 0, halfDays = 0, paidLeaves = 0, holidays = 0, weekends = 0, absentDays = 0, workMins = 0, otHrs = 0;
+      for (let d = 1; d <= daysInMonth; d++) {
+        const ds = `${targetYM}-${String(d).padStart(2, "0")}`;
+        if (ds > today) continue;
+        const st = getEmployeeDayStatus(ds, code, idxData);
+        if (st.code === "P" || st.code === "L") {
+          presentFull++;
+          if (st.code === "L") lateCount++;
+        } else if (st.code === "HD") {
+          halfDays++;
+        } else if (st.code === "LV") {
+          paidLeaves++;
+        } else if (st.code === "H") {
+          holidays++;
+        } else if (st.code === "W") {
+          weekends++;
+        } else if (st.code === "A") {
+          absentDays++;
+        }
+        workMins += st.workMins || 0;
+        (st.logs || []).forEach(r => {
+          if (String(r.OT_Status || "").toUpperCase() === "APPROVED") otHrs += Number(r.OT_Hours || 0);
+        });
+      }
+
+      const perDay = basisDays > 0 ? Number((monthlySalary / basisDays).toFixed(2)) : 0;
+      const payableDays = basisDays === 26
+        ? presentFull + halfDays * 0.5 + paidLeaves + holidays
+        : presentFull + halfDays * 0.5 + paidLeaves + holidays + weekends;
+      const otAmount = Number((otHrs * otRate).toFixed(2));
+      const netSalary = Math.max(0, Math.round(perDay * payableDays + otAmount - advanceDed));
+
+      return {
+        code, name: e.Full_Name || code, dept: e.Department || "Staff",
+        monthlySalary, basisDays, perDay,
+        presentFull, lateCount, halfDays, paidLeaves, holidays, weekends, absentDays,
+        payableDays: Number(payableDays.toFixed(1)),
+        totalHours: Number((workMins / 60).toFixed(1)),
+        otHrs: Number(otHrs.toFixed(2)),
+        otRate, otAmount, advanceDed, netSalary, targetYM
+      };
+    });
+    return { targetYM, rows };
+  }
+
+  function renderLiveSalaryLedgerHtml(filterBar) {
+    const { targetYM, rows } = computeSalaryLedgerRows();
+    const totalGross = rows.reduce((sum, r) => sum + r.monthlySalary, 0);
+    const totalNet = rows.reduce((sum, r) => sum + r.netSalary, 0);
+    const totalOtAmt = rows.reduce((sum, r) => sum + r.otAmount, 0);
+
+    return `
+      ${filterBar}
+      <div class="stats-row">
+        <div class="stat-card" style="border-left-color:#2563eb;"><h3>₹${totalGross.toLocaleString("en-IN")}</h3><p>Total Base Salary</p></div>
+        <div class="stat-card" style="border-left-color:#16a34a;"><h3>₹${totalNet.toLocaleString("en-IN")}</h3><p>Net Payable (${esc(targetYM)})</p></div>
+        <div class="stat-card" style="border-left-color:#f59e0b;"><h3>₹${Math.round(totalOtAmt).toLocaleString("en-IN")}</h3><p>Total OT Amount</p></div>
+        <div class="stat-card" style="border-left-color:#0f172a;"><h3>${rows.length}</h3><p>Staff in Ledger</p></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span>💰 Live Monthly Salary Ledger (${esc(targetYM)})</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="salSaveAllBtn">💾 Save Salaries to Cloud</button>
+            <button type="button" class="btn btn-green btn-sm" id="salExportCsvBtn">⬇️ Export Salary CSV</button>
+          </div>
+        </div>
+        <p style="font-size:0.78rem;color:#64748b;margin:0 0 10px;">
+          Enter <strong>Monthly Salary</strong>, <strong>Basis (26 or 30 days)</strong>, <strong>OT Rate/Hr</strong>, and <strong>Advance Deduction</strong> below, then click <strong>Save Salaries to Cloud</strong>. Payables auto-calculate from attendance, leaves & holidays.
+        </p>
+        <div class="table-wrap">
+          <table style="min-width:100%;">
+            <thead>
+              <tr>
+                <th>Code</th><th>Name</th><th>Monthly ₹</th><th>Basis</th><th>Per Day</th>
+                <th>P</th><th>L</th><th>HD</th><th>LV</th><th>H</th><th>A</th>
+                <th>Pay Days</th><th>Hrs</th><th>OT Hrs</th><th>OT Rate</th><th>Adv Ded</th><th>Net Salary</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(r => `
+                <tr data-sal-row="${esc(r.code)}" data-sal-name="${esc(r.name)}" data-sal-dept="${esc(r.dept)}">
+                  <td><strong>${esc(r.code)}</strong></td>
+                  <td>${esc(r.name)}</td>
+                  <td><input class="sal-inp-base" type="number" min="0" value="${r.monthlySalary}" style="width:92px;padding:4px;margin:0;"></td>
+                  <td>
+                    <select class="sal-inp-basis" style="width:66px;padding:4px;margin:0;">
+                      <option value="26" ${r.basisDays === 26 ? "selected" : ""}>26d</option>
+                      <option value="30" ${r.basisDays === 30 ? "selected" : ""}>30d</option>
+                    </select>
+                  </td>
+                  <td>₹${r.perDay}</td>
+                  <td>${r.presentFull}</td>
+                  <td>${r.lateCount}</td>
+                  <td>${r.halfDays}</td>
+                  <td>${r.paidLeaves}</td>
+                  <td>${r.holidays}</td>
+                  <td>${r.absentDays}</td>
+                  <td><strong>${r.payableDays}</strong></td>
+                  <td>${r.totalHours}h</td>
+                  <td>${r.otHrs}</td>
+                  <td><input class="sal-inp-ot" type="number" min="0" value="${r.otRate}" style="width:70px;padding:4px;margin:0;"></td>
+                  <td><input class="sal-inp-adv" type="number" min="0" value="${r.advanceDed}" style="width:78px;padding:4px;margin:0;"></td>
+                  <td style="background:#dcfce7;color:#166534;font-weight:900;">₹${r.netSalary.toLocaleString("en-IN")}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  async function saveInAppSalaryMaster() {
+    const trList = Array.from(document.querySelectorAll("tr[data-sal-row]"));
+    if (trList.length === 0) return;
+    const records = trList.map(tr => ({
+      empId: tr.getAttribute("data-sal-row"),
+      fullName: tr.getAttribute("data-sal-name"),
+      department: tr.getAttribute("data-sal-dept"),
+      monthlySalary: Math.max(0, Number(tr.querySelector(".sal-inp-base")?.value || 0)),
+      basisDays: Number(tr.querySelector(".sal-inp-basis")?.value || 26) === 30 ? 30 : 26,
+      otRate: Math.max(0, Number(tr.querySelector(".sal-inp-ot")?.value || 0)),
+      advanceDed: Math.max(0, Number(tr.querySelector(".sal-inp-adv")?.value || 0))
+    }));
+    const res = await safePostCloud({ action: "SAVE_SALARY_MASTER", records }, uniqueKey("SAVE_SAL_MASTER"));
+    if (res.ok) {
+      cloud().salaryMaster = records.map(r => ({
+        Emp_Code: r.empId, Full_Name: r.fullName, Department: r.department,
+        Monthly_Salary: r.monthlySalary, Basis_Days: r.basisDays,
+        OT_Rate_Per_Hr: r.otRate, Advance_Deduction: r.advanceDed
+      }));
+      logLocalAudit("SAVE_SALARY_MASTER", `Updated ${records.length} staff salary profiles`);
+      notifyPopup("✅ Salaries Saved!", `<p>Saved salary profiles for <strong>${records.length} staff</strong> and recalculated Net Payable amounts.</p>`);
+      renderAdmReports();
+    } else {
+      notifyToast(`❌ Failed to save salaries: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  function exportSalaryLedgerCSV() {
+    const { targetYM, rows } = computeSalaryLedgerRows();
+    const csvRows = [
+      ["Month", "Emp_Code", "Full_Name", "Department", "Monthly_Salary", "Basis_Days", "Per_Day_Rate", "Present", "Late", "Half_Days", "Paid_Leaves", "Holidays", "Weekends", "Absent", "Payable_Days", "Total_Hours", "OT_Hours", "OT_Rate", "OT_Amount", "Advance_Ded", "Net_Salary"],
+      ...rows.map(r => [r.targetYM, r.code, r.name, r.dept, r.monthlySalary, r.basisDays, r.perDay, r.presentFull, r.lateCount, r.halfDays, r.paidLeaves, r.holidays, r.weekends, r.absentDays, r.payableDays, r.totalHours, r.otHrs, r.otRate, r.otAmount, r.advanceDed, r.netSalary])
+    ];
+    downloadCSV(`Gurukul_Salary_Ledger_${targetYM}.csv`, csvRows);
+  }
+
+  function csvSafeCell(val) {
+    let s = String(val ?? "");
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+
+  function downloadCSV(filename, rows) {
+    const csvBody = rows.map(r => r.map(csvSafeCell).join(",")).join("\n");
+    const blob = new Blob(["\uFEFF" + csvBody], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    logLocalAudit("EXPORT_CSV", filename);
+  }
+
+  function exportAttendanceCSV() {
+    const prefix = ADMIN_STATE.reportMonth ? ymStr(ADMIN_STATE.reportYear, ADMIN_STATE.reportMonth) : String(ADMIN_STATE.reportYear);
+    const logs = (cloud().attendance || []).filter(r => {
+      if (prefix && !normDate(r.Date).startsWith(prefix)) return false;
+      if (ADMIN_STATE.reportDept !== "ALL" && String(r.Department || "") !== ADMIN_STATE.reportDept) return false;
+      return true;
+    });
+    const rows = [["Date", "Emp_Code", "Name", "Department", "Type", "Time", "Distance_m", "OT_Hours", "OT_Status"]];
+    logs.forEach(r =>
+      rows.push([r.Date || "", r.Emp_Code || "", r.Full_Name || r.Emp_Name || "", r.Department || "", r.Type || r.Action || "", r.Time || "", r.GPS_Dist_m || r.Distance || "", r.OT_Hours || "", r.OT_Status || ""])
+    );
+    downloadCSV(`Gurukul_Attendance_${prefix}.csv`, rows);
+  }
+
+  function exportMonthlySummaryCSV() {
+    const prefix = ADMIN_STATE.reportMonth ? ymStr(ADMIN_STATE.reportYear, ADMIN_STATE.reportMonth) : String(ADMIN_STATE.reportYear);
+    const summary = computePeriodSummary(prefix, ADMIN_STATE.reportDept, ADMIN_STATE.reportQuery);
+    const rows = [["Period", "Emp_Code", "Full_Name", "Department", "Present_Days", "Late_Days", "Half_Days", "Total_Work_Hours", "Approved_Leave_Days", "Approved_OT_Hours", "Payable_Days"]];
+    summary.forEach(s =>
+      rows.push([prefix, s.Emp_Code, s.Full_Name, s.Department, s.Present_Days, s.Late_Days, s.Half_Days, s.Total_Work_Hours, s.Approved_Leave_Days, s.Approved_OT_Hours, s.Payable_Days])
+    );
+    downloadCSV(`Gurukul_Summary_${prefix}.csv`, rows);
+  }
+
+  function exportStaffCSV() {
+    const emps = cloud().employees || [];
+    const rows = [["Emp_Code", "Full_Name", "Department", "Mobile", "Role", "Status", "PL", "CL", "SL"]];
+    emps.forEach(e =>
+      rows.push([e.Emp_Code || "", e.Full_Name || "", e.Department || "", e.Mobile || "", e.Role || "", e.Status || "", e.PL ?? 0, e.CL ?? 0, e.SL ?? 0])
+    );
+    downloadCSV(`Gurukul_Staff_Directory_${todayStr()}.csv`, rows);
+  }
+
+  function exportAuditCSV() {
+    const audits = cloud().auditLogs || [];
+    const rows = [["Timestamp", "User", "Action", "Details"]];
+    audits.forEach(a => rows.push([a.Timestamp || a.Time || "", a.User || a.Emp_Code || "", a.Action || "", a.Details || a.Remark || ""]));
+    downloadCSV(`Gurukul_Security_Audit_${todayStr()}.csv`, rows);
+  }
+
+  // ------------------------------------------------------------------------
+  // 9. MODULE 8: GEO-FENCE, Z+ POSTURE & AUDIT LOGS (3 LAYERS)
+  // ------------------------------------------------------------------------
+  function renderAdmSettings() {
+    const box = document.getElementById("page-adm-settings");
+    if (!box) return;
+
+    const layer = ADMIN_STATE.layers.settings;
+    const s = getSettings();
+    const emps = cloud().employees || [];
+    const weakStaff = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active" && WEAK_PINS.has(String(e.PIN || "")));
+
+    let secScore = 100;
+    if (s.GPS_RULE === "OFF") secScore -= 25;
+    if (s.SELFIE_RULE === "OFF") secScore -= 25;
+    if (Number(s.AUTO_LOCK_MINS ?? 10) === 0) secScore -= 15;
+    if (s.STRICT_PIN_POLICY === "OFF") secScore -= 15;
+    if (weakStaff.length > 0) secScore -= Math.min(20, weakStaff.length * 5);
+    secScore = Math.max(0, secScore);
+
+    let contentHtml = "";
+    if (layer === "posture") {
+      const checks = [
+        { name: "Campus GPS Geo-Fence", ok: s.GPS_RULE !== "OFF" },
+        { name: "Mandatory Live Selfie", ok: s.SELFIE_RULE !== "OFF" },
+        { name: "Idle Session Auto-Lock", ok: Number(s.AUTO_LOCK_MINS ?? 10) > 0 },
+        { name: "Strict Weak-PIN Blocker", ok: s.STRICT_PIN_POLICY !== "OFF" },
+        { name: "Critical Action Confirmation", ok: s.REQUIRE_ADMIN_CONFIRM !== "OFF" },
+        { name: "Zero Weak Staff PINs", ok: weakStaff.length === 0 }
+      ];
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>🛡️ SmartGuard Security Score: ${secScore}/100</span>
+            <span class="pill ${secScore >= 85 ? "pill-green" : secScore >= 60 ? "pill-amber" : "pill-red"}">${secScore >= 85 ? "HARDENED" : secScore >= 60 ? "MODERATE" : "AT RISK"}</span>
+          </div>
+          <div class="adm-prog-wrap" style="margin-bottom:14px;"><div class="adm-prog-bar" style="width:${secScore}%;background:${secScore >= 85 ? "var(--green)" : secScore >= 60 ? "var(--amber)" : "var(--danger)"};"></div></div>
+          <div class="table-wrap">
+            <table style="min-width:100%;">
+              <thead><tr><th>Security Control</th><th>Status</th></tr></thead>
+              <tbody>
+                ${checks.map(c => `<tr><td>${esc(c.name)}</td><td><span class="${c.ok ? "adm-badge-ok" : "adm-badge-danger"}">${c.ok ? "ACTIVE" : "NEEDS ATTENTION"}</span></td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    } else if (layer === "geofence") {
+      const hasCoords = s.SCHOOL_LAT && s.SCHOOL_LNG;
+      const mapsUrl = hasCoords ? `https://maps.google.com/?q=${encodeURIComponent(s.SCHOOL_LAT)},${encodeURIComponent(s.SCHOOL_LNG)}` : "";
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>📍 Campus Geo-Fence Coordinates & Radius</span>
+            ${mapsUrl ? `<a href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">🗺️ Verify on Google Maps</a>` : ""}
+          </div>
+          <div class="row-3">
+            <div><label>School Latitude (-90 to 90)</label><input id="setLat" value="${esc(s.SCHOOL_LAT || "")}" placeholder="21.7051"></div>
+            <div><label>School Longitude (-180 to 180)</label><input id="setLng" value="${esc(s.SCHOOL_LNG || "")}" placeholder="72.9959"></div>
+            <div><label>Staff Mobile Radius (m)</label><input id="setRad" type="number" min="15" max="5000" value="${esc(s.GPS_RADIUS || 40)}"></div>
+          </div>
+          <div class="row-2" style="margin-bottom:10px;">
+            <div><label>QR / Shared Mobile Radius (m)</label><input id="setQrRad" type="number" min="10" max="500" value="${esc(s.QR_GPS_RADIUS || 40)}"></div>
+            <div style="font-size:0.76rem;color:#64748b;display:flex;align-items:center;">Strict 40m campus zone applied to QR + Face punch stations.</div>
+          </div>
+          <div class="row-2" style="margin-bottom:12px;">
+            <button class="btn btn-outline" id="gpsCurrBtn">📍 Use Current Location</button>
+            <button class="btn btn-primary" id="gpsSaveBtn">💾 Save Geo-Fence</button>
+          </div>
+          <button class="btn btn-dark btn-sm" id="gpsTestBtn">🧪 Test My Current Distance from Campus</button>
+          <div id="gpsTestResult" style="margin-top:8px;font-size:0.82rem;color:#334155;"></div>
+        </div>
+      `;
+    } else {
+      const q = ADMIN_STATE.auditQuery.trim().toLowerCase();
+      const audits = (cloud().auditLogs || [])
+        .slice(-150)
+        .reverse()
+        .filter(a => !q || `${a.Timestamp || a.Time || ""} ${a.User || a.Emp_Code || ""} ${a.Action || ""} ${a.Details || a.Remark || ""}`.toLowerCase().includes(q));
+      contentHtml = `
+        <div class="card">
+          <div class="card-header">
+            <span>🕵️ Security Audit Trail (${audits.length})</span>
+            <button class="btn btn-outline btn-sm" id="auditExpBtn">⬇️ Export Audit CSV</button>
+          </div>
+          <div class="adm-toolbar">
+            <input id="auditSearch" placeholder="🔍 Filter by user, action or details..." value="${esc(ADMIN_STATE.auditQuery)}">
+          </div>
+          ${
+            audits.length === 0
+              ? `<p style="color:#64748b;font-size:0.84rem;">No audit logs match your filter.</p>`
+              : `
+                <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
+                  <table style="min-width:100%;">
+                    <thead><tr><th>Timestamp</th><th>Actor</th><th>Action</th><th>Details</th></tr></thead>
+                    <tbody>
+                      ${audits.map(a => `<tr><td>${esc(a.Timestamp || a.Time || "-")}</td><td><strong>${esc(a.User || a.Emp_Code || "-")}</strong></td><td><span class="pill pill-blue">${esc(a.Action || "-")}</span></td><td>${esc(a.Details || a.Remark || "-")}</td></tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+
+        <div class="card" style="border-left:5px solid #dc2626;">
+          <div class="card-header">
+            <span>🗄️ Safe Backup & Archive Old Data (Admin Only)</span>
+            <span class="pill pill-red">PIN Protected</span>
+          </div>
+          <p style="font-size:0.8rem;color:#475569;margin:0 0 10px;">
+            Keep the live app and Google Sheet fast by archiving records older than 6 months. A complete <strong>CSV backup downloads automatically BEFORE</strong> any row is moved to <code>Archive_Attendance</code> / <code>Archive_Movement</code>.
+          </p>
+          <div class="row-2">
+            <div>
+              <label>Archive Records Older Than</label>
+              <select id="archMonthsSel">
+                <option value="3">3 Months</option>
+                <option value="6" selected>6 Months (Recommended)</option>
+                <option value="12">12 Months</option>
+              </select>
+            </div>
+            <div style="display:flex;align-items:flex-end;">
+              <button type="button" class="btn btn-danger btn-block" id="archRunBtn">🔐 Backup CSV & Archive Old Logs</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    box.innerHTML = `
+      ${renderLayerBar("settings", [
+        { id: "posture", label: `🛡️ Layer 1: Security Score (${secScore}%)` },
+        { id: "geofence", label: "📍 Layer 2: Campus Geo-Fence" },
+        { id: "audit", label: "🕵️ Layer 3: Audit Trail" }
+      ])}
+      ${contentHtml}
+    `;
+
+    box.onclick = ev => {
+      const layerBtn = ev.target.closest("[data-set-layer]");
+      if (layerBtn) {
+        const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        ADMIN_STATE.layers[mod] = id;
+        renderAdmSettings();
+      }
+    };
+
+    const gCurr = document.getElementById("gpsCurrBtn");
+    if (gCurr) gCurr.addEventListener("click", fillCurrentGpsForSchool);
+    const gSave = document.getElementById("gpsSaveBtn");
+    if (gSave) gSave.addEventListener("click", saveGpsSettings);
+    const gTest = document.getElementById("gpsTestBtn");
+    if (gTest) gTest.addEventListener("click", testCurrentDistanceFromCampus);
+    const aExp = document.getElementById("auditExpBtn");
+    if (aExp) aExp.addEventListener("click", exportAuditCSV);
+    const aSearch = document.getElementById("auditSearch");
+    if (aSearch) {
+      aSearch.addEventListener("input", ev => {
+        ADMIN_STATE.auditQuery = ev.target.value;
+        renderAdmSettings();
+        restoreInputFocus("auditSearch");
+      });
+    }
+    const archBtn = document.getElementById("archRunBtn");
+    if (archBtn) archBtn.addEventListener("click", runSafeArchiveOldData);
+  }
+
+  async function runSafeArchiveOldData() {
+    const months = Math.max(1, Number(document.getElementById("archMonthsSel")?.value || 6));
+    const cutoff = new Date();
+    cutoff.setMonth(cutoff.getMonth() - months);
+    const cutoffStr = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}-${String(cutoff.getDate()).padStart(2, "0")}`;
+
+    const oldLogs = (cloud().attendance || []).filter(r => {
+      const d = normDate(r.Date);
+      return d && d < cutoffStr;
+    });
+
+    const ok = await confirmCriticalAction(
+      "Backup & Archive Old Logs",
+      `Archive ${oldLogs.length} attendance record(s) (and old movement logs) before ${cutoffStr}? A CSV backup will download automatically before archiving.`,
+      true
+    );
+    if (!ok) return;
+
+    if (oldLogs.length > 0) {
+      const rows = [
+        ["ID", "Date", "Emp_Code", "Full_Name", "Department", "Type", "Time", "GPS_Dist_m", "GPS_Coords", "OT_Hours", "OT_Status", "Photo_URL", "Source", "Remark"],
+        ...oldLogs.map(r => [r.ID || "", r.Date || "", r.Emp_Code || "", r.Full_Name || "", r.Department || "", r.Type || "", r.Time || "", r.GPS_Dist_m ?? "", r.GPS_Coords || "", r.OT_Hours ?? 0, r.OT_Status || "", r.Photo_URL || "", r.Source || "", r.Remark || ""])
+      ];
+      downloadCSV(`Gurukul_BACKUP_Before_${cutoffStr}.csv`, rows);
+    }
+
+    const res = await safePostCloud({ action: "ARCHIVE_OLD_LOGS", months }, uniqueKey("ARCHIVE_LOGS"));
+    if (res.ok) {
+      cloud().attendance = (cloud().attendance || []).filter(r => {
+        const d = normDate(r.Date);
+        return !d || d >= cutoffStr;
+      });
+      logLocalAudit("ARCHIVE_OLD_LOGS", `Archived logs older than ${cutoffStr}`);
+      notifyPopup("✅ Backup & Archive Complete!", `<p>CSV backup downloaded and old rows before <strong>${esc(cutoffStr)}</strong> moved safely to Archive tabs.</p>`);
+      renderAdminAll();
+    } else {
+      notifyToast(`❌ Archive failed: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  async function fillCurrentGpsForSchool() {
+    if (typeof global.getGpsPos !== "function") return alert("GPS helper unavailable.");
+    const pos = await global.getGpsPos();
+    if (!pos || !pos.ok) return alert("Could not get GPS location. Please allow Location permission.");
+    document.getElementById("setLat").value = pos.lat.toFixed(6);
+    document.getElementById("setLng").value = pos.lng.toFixed(6);
+    notifyToast("📍 Current GPS coordinates populated.");
+  }
+
+  async function testCurrentDistanceFromCampus() {
+    const out = document.getElementById("gpsTestResult");
+    const lat = Number(document.getElementById("setLat").value);
+    const lng = Number(document.getElementById("setLng").value);
+    const rad = Number(document.getElementById("setRad").value || 40);
+    if (Number.isNaN(lat) || Number.isNaN(lng)) return alert("Enter valid School Latitude & Longitude first.");
+    if (typeof global.getGpsPos !== "function") return alert("GPS helper unavailable.");
+    const pos = await global.getGpsPos();
+    if (!pos || !pos.ok) return alert("Could not get current GPS location.");
+    const dist = haversineMeters(lat, lng, pos.lat, pos.lng);
+    if (out) {
+      out.innerHTML = dist <= rad
+        ? `<span class="adm-badge-ok">✅ INSIDE FENCE</span> Distance from campus center: <strong>${dist}m</strong> (Allowed: ${rad}m)`
+        : `<span class="adm-badge-danger">❌ OUTSIDE FENCE</span> Distance from campus center: <strong>${dist}m</strong> (Allowed: ${rad}m)`;
+    }
+  }
+
+  async function saveGpsSettings() {
+    const latStr = document.getElementById("setLat").value.trim();
+    const lngStr = document.getElementById("setLng").value.trim();
+    const radNum = Number(document.getElementById("setRad").value || 40);
+    const lat = Number(latStr);
+    const lng = Number(lngStr);
+
+    if (!latStr || Number.isNaN(lat) || lat < -90 || lat > 90) return alert("Latitude must be between -90 and 90.");
+    if (!lngStr || Number.isNaN(lng) || lng < -180 || lng > 180) return alert("Longitude must be between -180 and 180.");
+    if (Number.isNaN(radNum) || radNum < 15 || radNum > 5000) return alert("GPS Radius must be between 15 and 5000 meters.");
+
+    const ok = await confirmCriticalAction(
+      "Update Campus Geo-Fence",
+      `Apply campus coordinates (${lat.toFixed(6)}, ${lng.toFixed(6)}) with ${radNum}m radius?`,
+      true
+    );
+    if (!ok) return;
+
+    const payload = {
+      action: "SAVE_SETTINGS",
+      SCHOOL_LAT: lat.toFixed(6),
+      SCHOOL_LNG: lng.toFixed(6),
+      GPS_RADIUS: radNum,
+      QR_GPS_RADIUS: Math.max(10, Math.min(500, Number(document.getElementById("setQrRad")?.value || 40)))
+    };
+
+    const res = await safePostCloud(payload, uniqueKey("SAVE_GPS_SETTINGS"));
+    if (res.ok) {
+      Object.assign(getSettings(), payload);
+      logLocalAudit("SAVE_GPS", `Lat=${payload.SCHOOL_LAT}, Lng=${payload.SCHOOL_LNG}, Radius=${radNum}m`);
+      notifyPopup("✅ Geo-Fence Updated!", `<p>Allowed campus radius set to <strong>${radNum} meters</strong>.</p>`);
+      renderAdmSettings();
+    } else {
+      notifyToast(`❌ Failed to save GPS settings: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  // Expose public API globally for seamless integration
+  global.initAdminPortal = initAdminPortal;
+  global.renderAdminAll = renderAdminAll;
+  global.renderAdmDashboard = renderAdmDashboard;
+  global.renderAdmApprovals = renderAdmApprovals;
+  global.renderAdmStaff = renderAdmStaff;
+  global.renderAdmBroadcast = renderAdmBroadcast;
+  global.renderAdmFeatures = renderAdmFeatures;
+  global.renderAdmHolidays = renderAdmHolidays;
+  global.renderAdmReports = renderAdmReports;
+  global.renderAdmSettings = renderAdmSettings;
+  global.decideLeave = decideLeave;
+  global.decideOT = decideOT;
+  global.decideMissedPunch = decideMissedPunch;
+  global.prefillStaffEdit = prefillStaffEdit;
+  global.saveStaffMember = saveStaffMember;
+  global.useMsgTemplate = useMsgTemplate;
+  global.sendAdminMessage = sendAdminMessage;
+  global.saveFeatureFlags = saveFeatureFlags;
+  global.addSchoolHoliday = addSchoolHoliday;
+  global.exportAttendanceCSV = exportAttendanceCSV;
+  global.exportStaffCSV = exportStaffCSV;
+  global.fillCurrentGpsForSchool = fillCurrentGpsForSchool;
+  global.saveGpsSettings = saveGpsSettings;
+  global.lockAdminPortal = lockAdminPortal;
+})(window);

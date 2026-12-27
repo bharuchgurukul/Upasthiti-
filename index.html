@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="description" content="Upasthiti (उपस्थिति) — Shree Swaminarayan Gurukul International School, Bharuch — SmartGuard Multi-Layer Attendance & Payroll Suite" />
+  <title>Upasthiti (उपस्थिति) | Shree Swaminarayan Gurukul International School, Bharuch</title>
+
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" href="icons/gurukul-emblem.png" />
+  <link rel="apple-touch-icon" href="icons/gurukul-emblem.png" />
+
+  <!-- Modular Enterprise Stylesheet -->
+  <link rel="stylesheet" href="style.css" />
+
+  <style>
+    /* Vibrant Multi-Theme Variables */
+    body[data-theme="cyber"] {
+      --red: #7c3aed;
+      --saffron: #06b6d4;
+      --saffron-light: #22d3ee;
+      --bg-warm: #ecfeff;
+      --border-warm: #a5f3fc;
+    }
+    body[data-theme="emerald"] {
+      --red: #0f766e;
+      --saffron: #10b981;
+      --saffron-light: #34d399;
+      --bg-warm: #ecfdf5;
+      --border-warm: #a7f3d0;
+    }
+
+    /* Global Loader */
+    #globalLoader {
+      position: fixed;
+      inset: 0;
+      z-index: 10050;
+      background: rgba(15, 23, 42, 0.78);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 12px;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 0.92rem;
+      letter-spacing: 0.4px;
+    }
+    .gl-spinner {
+      width: 50px;
+      height: 50px;
+      border-radius: 50%;
+      border: 4px solid rgba(103, 232, 249, 0.25);
+      border-top-color: #06b6d4;
+      border-right-color: #fb923c;
+      animation: glSpin 0.75s linear infinite;
+    }
+    @keyframes glSpin { to { transform: rotate(360deg); } }
+
+    /* High-Tech 3D AI Neural Core Emblem */
+    .ai-core-stage {
+      position: relative;
+      width: 112px;
+      height: 112px;
+      margin: 0 auto 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ai-orbit-ring {
+      position: absolute;
+      inset: 0;
+      border-radius: 50%;
+      border: 2px dashed rgba(103, 232, 249, 0.65);
+      animation: aiSpin 10s linear infinite;
+    }
+    .ai-orbit-ring.inner {
+      inset: 10px;
+      border: 2px solid rgba(251, 146, 60, 0.55);
+      border-top-color: transparent;
+      border-bottom-color: transparent;
+      animation: aiSpinRev 6s linear infinite;
+    }
+    .ai-core-svg {
+      width: 76px;
+      height: 76px;
+      filter: drop-shadow(0 0 18px rgba(6, 182, 212, 0.75));
+      animation: aiPulse 2.6s ease-in-out infinite;
+    }
+    @keyframes aiSpin { to { transform: rotate(360deg); } }
+    @keyframes aiSpinRev { to { transform: rotate(-360deg); } }
+    @keyframes aiPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.06); }
+    }
+
+    .ai-chip-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      background: linear-gradient(90deg, rgba(6, 182, 212, 0.2), rgba(234, 88, 12, 0.22));
+      color: #67e8f9;
+      border: 1px solid rgba(103, 232, 249, 0.5);
+      margin-bottom: 8px;
+    }
+    .ai-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 8px #22c55e;
+    }
+
+    /* Vibrant Colorful Taskbar & Controls */
+    .topbar {
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0.96) 0%, rgba(255, 247, 237, 0.96) 55%, rgba(224, 242, 254, 0.96) 100%);
+    }
+    .taskbar-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      background: #0f172a;
+      color: #67e8f9;
+      border: 1px solid rgba(6, 182, 212, 0.45);
+      white-space: nowrap;
+    }
+    .taskbar-icon-btn {
+      background: #f8fafc;
+      border: 1.5px solid #cbd5e1;
+      color: #0f172a;
+      border-radius: 10px;
+      padding: 6px 9px;
+      font-size: 0.82rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .taskbar-icon-btn:hover { background: #e2e8f0; }
+
+    .back-arrow-btn {
+      background: #fff7ed;
+      color: #b91c1c;
+      border: 1.5px solid #fed7aa;
+      border-radius: 10px;
+      padding: 6px 11px;
+      font-weight: 900;
+      font-size: 1rem;
+      cursor: pointer;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .back-arrow-btn:active { transform: scale(0.92); }
+    .touch-ripple-active { opacity: 0.82 !important; transform: scale(0.97) !important; }
+
+    .sidebar-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.52);
+      z-index: 82;
+    }
+    .sidebar-backdrop.show { display: block; }
+
+    .lock-card h2 { font-size: 1.16rem; line-height: 1.3; }
+    .sb-brand h2 { font-size: 0.92rem; line-height: 1.3; }
+    .topbar-title { font-size: 0.9rem; line-height: 1.25; font-weight: 900; }
+
+    .pin-field-wrap { position: relative; }
+    .sg-crest {
+      width: 68px;
+      height: 68px;
+      margin: 0 auto 12px;
+      border-radius: 18px;
+      background: linear-gradient(135deg, #b91c1c 0%, #ea580c 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      font-size: 1.85rem;
+      box-shadow: 0 12px 26px rgba(185, 28, 28, 0.25);
+    }
+    .sg-logo-banner {
+      width: 100%;
+      max-width: 390px;
+      height: auto;
+      display: block;
+      margin: 0 auto 14px;
+      border-radius: 14px;
+      padding: 8px 10px;
+      background: #f7f7f7;
+      border: 1px solid #e2e8f0;
+      box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+      image-rendering: -webkit-optimize-contrast;
+    }
+    .sg-sidebar-logo {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      object-fit: contain;
+      background: #f7f7f7;
+      padding: 2px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+    }
+    .sg-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      background: #fff7ed;
+      color: #b91c1c;
+      border: 1px solid #fed7aa;
+      margin-bottom: 10px;
+    }
+    .sg-feature-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      margin: 10px 0 16px;
+    }
+    .sg-feature-pill {
+      font-size: 0.68rem;
+      font-weight: 700;
+      color: #334155;
+      background: #f1f5f9;
+      border: 1px solid #e2e8f0;
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .pin-eye-btn {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-65%);
+      background: transparent;
+      border: none;
+      color: #475569;
+      font-size: 1rem;
+      cursor: pointer;
+      padding: 4px;
+    }
+
+    @media (max-width: 720px) {
+      .hide-sm { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- ====================================================================
+       0. GLOBAL NETWORK LOADING OVERLAY
+       ==================================================================== -->
+  <div id="globalLoader">
+    <div class="gl-spinner"></div>
+    <div id="globalLoaderText">Initializing secure connection...</div>
+  </div>
+
+  <!-- ====================================================================
+       1. SMARTGUARD EXECUTIVE LOGIN SCREEN
+       ==================================================================== -->
+  <div id="security-lock">
+    <div class="lock-card">
+      <img src="icons/gurukul-logo.jpg" alt="Shree Swaminarayan Gurukul International School, Bharuch" class="sg-logo-banner" />
+      <div class="sg-badge"><span class="ai-dot"></span> SmartGuard Multi-Layer Security</div>
+      <div style="font-size:1.25rem;font-weight:900;color:#0f172a;letter-spacing:0.3px;margin:2px 0 4px;">उपस्थिति <span style="font-size:0.9rem;color:#b91c1c;font-weight:800;">• Upasthiti</span></div>
+      <p class="lock-sub" style="color:#334155;font-weight:700;font-size:0.84rem;margin-bottom:8px;">Smart Staff Attendance, QR Terminal &amp; Payroll Suite</p>
+
+      <div class="sg-feature-strip">
+        <span class="sg-feature-pill">📍 40m GPS</span>
+        <span class="sg-feature-pill">📸 Selfie Match</span>
+        <span class="sg-feature-pill">📷 QR Rapid</span>
+        <span class="sg-feature-pill">💰 Payroll</span>
+      </div>
+
+      <div style="font-size:0.78rem;color:#b91c1c;font-weight:800;margin-bottom:12px;" id="lockLiveClock">--:--:--</div>
+
+      <input id="loginId" type="text" placeholder="Employee Code or ADMIN" autocomplete="username" style="text-transform:uppercase;letter-spacing:1px;text-align:center;" onkeydown="if(event.key==='Enter') handlePortalLogin()" />
+
+      <div class="pin-field-wrap">
+        <input id="loginPin" type="password" inputmode="numeric" maxlength="6" placeholder="Security PIN (4–6 digits)" autocomplete="current-password" style="letter-spacing:3px;padding-right:40px;text-align:center;" onkeydown="if(event.key==='Enter') handlePortalLogin()" />
+        <button type="button" class="pin-eye-btn" id="loginEyeBtn" onclick="toggleLoginPinVisibility()" aria-label="Show or hide PIN">👁️</button>
+      </div>
+
+      <div id="loginError" style="min-height:20px;font-size:0.78rem;color:#dc2626;font-weight:700;margin-bottom:8px;"></div>
+
+      <button class="btn btn-primary btn-block" onclick="handlePortalLogin()" style="margin-bottom:10px;padding:13px;font-size:0.95rem;">
+        🔐 Sign In to Portal
+      </button>
+
+      <button class="btn btn-dark btn-block" onclick="enterSharedKiosk()" style="margin-bottom:12px;padding:11px;">
+        📷 Open QR &amp; Shared Kiosk
+      </button>
+
+      <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-outline btn-sm" onclick="cycleAppTheme()">🎨 Switch Theme</button>
+        <button type="button" class="btn btn-outline btn-sm" id="pwaInstallLockBtn" style="display:none;" onclick="triggerPwaInstall()">📲 Install App</button>
+      </div>
+
+      <p style="font-size:0.68rem;color:#64748b;margin-top:14px;margin-bottom:0;">
+        Protected by SmartGuard: PIN Lock • 40m Geo-Fence • Live Selfie • Audit Log
+      </p>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       2. MAIN APPLICATION SHELL
+       ==================================================================== -->
+  <div id="app-shell">
+    <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="toggleSidebar(false)"></div>
+
+    <!-- Sidebar -->
+    <aside class="sidebar" id="appSidebar">
+      <div class="sb-brand">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+          <img src="icons/gurukul-emblem.png" alt="Gurukul Logo" class="sg-sidebar-logo" />
+          <h2>Shree Swaminarayan Gurukul International School, Bharuch</h2>
+        </div>
+        <small>Upasthiti • उपस्थिति • SmartGuard</small>
+        <div class="sb-role-badge" id="sbRoleBadge">PORTAL</div>
+      </div>
+
+      <nav class="sb-menu" id="sbMenu"></nav>
+
+      <div style="padding:12px;border-top:1px solid rgba(255,255,255,0.1);display:flex;flex-direction:column;gap:8px;">
+        <button class="btn btn-outline btn-sm btn-block" style="background:rgba(255,255,255,0.08);color:#e2e8f0;border-color:rgba(148,163,184,0.3);" onclick="openSystemDiagnosticsModal()">🤖 AI System Health</button>
+        <button class="btn btn-danger btn-block btn-sm" onclick="logoutPortal()">🚪 Secure Logout</button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrap">
+      <!-- Colorful High-Tech Command Taskbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="menu-toggle" onclick="toggleSidebar()" aria-label="Toggle Menu">☰</button>
+          <button class="back-arrow-btn" id="topBackBtn" onclick="goBackPage()" title="Go back to previous page">←</button>
+          <div style="min-width:0;">
+            <div class="topbar-title">Shree Swaminarayan Gurukul International School, Bharuch</div>
+            <div class="topbar-sub" id="topbarSub">Upasthiti (उपस्थिति) • SmartGuard Attendance Portal</div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="taskbar-pill hide-sm" id="topbarAiPill"><span class="ai-dot"></span> AI Shield</span>
+          <span class="taskbar-pill hide-sm" id="topbarLiveClock">--:--</span>
+          <button type="button" class="taskbar-icon-btn" onclick="cycleAppTheme()" title="Switch Color Theme">🎨</button>
+          <button type="button" class="taskbar-icon-btn hide-sm" onclick="toggleFullscreenMode()" title="Toggle Fullscreen">⛶</button>
+          <button type="button" class="taskbar-icon-btn" id="pwaInstallTopBtn" style="display:none;" onclick="triggerPwaInstall()" title="Install PWA">📲</button>
+          <button type="button" class="btn btn-dark btn-sm" onclick="manualSyncWithLoader()">🔄 Sync</button>
+        </div>
+      </header>
+
+      <!-- Dynamic Multi-Layer Page Containers -->
+      <main class="content">
+        <!-- Employee Portal Pages -->
+        <section id="page-emp-punch" class="page"></section>
+        <section id="page-emp-calendar" class="page"></section>
+        <section id="page-emp-leaves" class="page"></section>
+        <section id="page-emp-correction" class="page"></section>
+        <section id="page-emp-profile" class="page"></section>
+
+        <!-- Admin Portal Pages -->
+        <section id="page-adm-dash" class="page"></section>
+        <section id="page-adm-approvals" class="page"></section>
+        <section id="page-adm-staff" class="page"></section>
+        <section id="page-adm-broadcast" class="page"></section>
+        <section id="page-adm-features" class="page"></section>
+        <section id="page-adm-holidays" class="page"></section>
+        <section id="page-adm-reports" class="page"></section>
+        <section id="page-adm-settings" class="page"></section>
+
+        <!-- Shared Kiosk Page -->
+        <section id="page-kiosk" class="page"></section>
+      </main>
+
+      <!-- Mobile Bottom Navigation -->
+      <nav class="bottom-nav" id="bottomNav"></nav>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       3. MODALS (SUCCESS POPUP, PHOTO VIEWER & AI DIAGNOSTICS)
+       ==================================================================== -->
+  <div id="successModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
+    <div class="modal-box" style="text-align:center;">
+      <h3 id="smTitle" style="color:var(--green);margin-bottom:8px;">Success!</h3>
+      <img id="smPhoto" src="" alt="Selfie" style="display:none;width:150px;height:150px;object-fit:cover;border-radius:16px;margin:10px auto;border:3px solid var(--cyan);" />
+      <div id="smBody" style="font-size:0.88rem;color:var(--text);margin-bottom:16px;"></div>
+      <button class="btn btn-primary btn-block" onclick="document.getElementById('successModal').style.display='none'">OK</button>
+    </div>
+  </div>
+
+  <div id="photoViewerModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
+    <div class="modal-box" style="text-align:center;max-width:520px;">
+      <img id="pvImg" src="" alt="Preview" style="width:100%;max-height:70vh;object-fit:contain;border-radius:12px;" />
+      <button class="btn btn-outline btn-block" style="margin-top:12px;" onclick="document.getElementById('photoViewerModal').style.display='none'">Close</button>
+    </div>
+  </div>
+
+  <div id="sysDiagModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
+    <div class="modal-box" style="max-width:460px;">
+      <h3 style="color:var(--navy);margin-bottom:8px;">🤖 AI Security &amp; System Diagnostics</h3>
+      <div id="sysDiagBody" style="font-size:0.84rem;line-height:1.7;color:var(--text);margin-bottom:14px;"></div>
+      <div class="row-2">
+        <button class="btn btn-dark" onclick="forceClearSwCache()">🧹 Refresh App Cache</button>
+        <button class="btn btn-primary" onclick="document.getElementById('sysDiagModal').style.display='none'">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       4. MODULAR JAVASCRIPT FILES (LOAD ORDER MATTERS)
+       ==================================================================== -->
+  <script src="api.js"></script>
+  <script src="employee.js"></script>
+  <script src="admin.js"></script>
+  <script src="kiosk.js"></script>
+
+  <!-- ====================================================================
+       5. CORE NAVIGATION, THEME, PWA, SECURITY & AUTH CONTROLLER
+       ==================================================================== -->
+  <script>
+    const PAGE_HISTORY = [];
+    const THEMES = ["royal", "cyber", "emerald"];
+    let deferredInstallPrompt = null;
+    let empLoginFails = 0;
+    let empLoginLockUntil = 0;
+
+    // Apply persisted color theme on boot
+    (function initSavedTheme() {
+      try {
+        const saved = localStorage.getItem("GURUKUL_UI_THEME");
+        if (saved && THEMES.includes(saved) && saved !== "royal") {
+          document.body.setAttribute("data-theme", saved);
+        }
+      } catch (_) {}
+    })();
+
+    function cycleAppTheme() {
+      const current = document.body.getAttribute("data-theme") || "royal";
+      const next = THEMES[(THEMES.indexOf(current) + 1) % THEMES.length];
+      if (next === "royal") document.body.removeAttribute("data-theme");
+      else document.body.setAttribute("data-theme", next);
+      try { localStorage.setItem("GURUKUL_UI_THEME", next); } catch (_) {}
+      const names = { royal: "Royal Saffron", cyber: "Cyber Neon", emerald: "Aurora Emerald" };
+      if (typeof showToastMessage === "function") {
+        showToastMessage(`🎨 Theme switched to ${names[next]}`, "info");
+      }
+    }
+
+    // Live Clocks (Lock Screen + Topbar Taskbar)
+    setInterval(() => {
+      const timeStr = new Date().toLocaleTimeString("en-IN", { hour12: true });
+      const lockClock = document.getElementById("lockLiveClock");
+      const topClock = document.getElementById("topbarLiveClock");
+      if (lockClock) lockClock.textContent = timeStr;
+      if (topClock) topClock.textContent = timeStr;
+    }, 1000);
+
+    // Touch Ripple Feedback
+    document.addEventListener("pointerdown", e => {
+      const btn = e.target.closest("button");
+      if (btn) {
+        btn.classList.add("touch-ripple-active");
+        setTimeout(() => btn.classList.remove("touch-ripple-active"), 180);
+      }
+    });
+
+    // Global Keyboard Shortcuts (Escape closes modals/sidebar)
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        ["successModal", "photoViewerModal", "sysDiagModal"].forEach(id => {
+          const m = document.getElementById(id);
+          if (m) m.style.display = "none";
+        });
+        toggleSidebar(false);
+      }
+    });
+
+    // PWA Service Worker & Install Handling
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(err => console.warn("SW register skipped:", err));
+      navigator.serviceWorker.addEventListener("message", event => {
+        if (event.data && event.data.type === "FLUSH_OFFLINE_QUEUE" && typeof flushOfflineQueue === "function") {
+          flushOfflineQueue();
+        }
+      });
+    }
+
+    window.addEventListener("beforeinstallprompt", e => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      const b1 = document.getElementById("pwaInstallLockBtn");
+      const b2 = document.getElementById("pwaInstallTopBtn");
+      if (b1) b1.style.display = "inline-flex";
+      if (b2) b2.style.display = "inline-flex";
+    });
+
+    async function triggerPwaInstall() {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      const b1 = document.getElementById("pwaInstallLockBtn");
+      const b2 = document.getElementById("pwaInstallTopBtn");
+      if (b1) b1.style.display = "none";
+      if (b2) b2.style.display = "none";
+    }
+
+    function toggleFullscreenMode() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+
+    function toggleLoginPinVisibility() {
+      const inp = document.getElementById("loginPin");
+      if (inp) inp.type = inp.type === "password" ? "text" : "password";
+    }
+
+    function showGlobalLoader(msg = "Loading, please wait...") {
+      const el = document.getElementById("globalLoader");
+      const txt = document.getElementById("globalLoaderText");
+      if (txt) txt.textContent = msg;
+      if (el) el.style.display = "flex";
+    }
+
+    function hideGlobalLoader() {
+      const el = document.getElementById("globalLoader");
+      if (el) el.style.display = "none";
+    }
+
+    async function manualSyncWithLoader() {
+      showGlobalLoader("Syncing live data with Google Cloud...");
+      try {
+        await syncAllData(true);
+      } finally {
+        hideGlobalLoader();
+      }
+    }
+
+    function toggleSidebar(forceOpen) {
+      const sb = document.getElementById("appSidebar");
+      const bd = document.getElementById("sidebarBackdrop");
+      if (!sb) return;
+      const willOpen = typeof forceOpen === "boolean" ? forceOpen : !sb.classList.contains("open");
+      sb.classList.toggle("open", willOpen);
+      if (bd) bd.classList.toggle("show", willOpen);
+    }
+
+    function showPage(pageId, triggerBtn = null, isGoingBack = false) {
+      const currentActive = document.querySelector(".page.active");
+      if (!isGoingBack && currentActive && currentActive.id !== `page-${pageId}`) {
+        const prevId = currentActive.id.replace("page-", "");
+        if (PAGE_HISTORY[PAGE_HISTORY.length - 1] !== prevId) {
+          PAGE_HISTORY.push(prevId);
+          if (PAGE_HISTORY.length > 25) PAGE_HISTORY.shift();
+        }
+      }
+
+      document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
+      const target = document.getElementById(`page-${pageId}`);
+      if (target) target.classList.add("active");
+
+      // Sync both Sidebar and Bottom Navigation highlights
+      document.querySelectorAll(".sb-item, .bn-btn").forEach(b => b.classList.remove("active"));
+      if (triggerBtn) {
+        triggerBtn.classList.add("active");
+      }
+      const autoSb = document.querySelector(`.sb-item[data-page="${pageId}"]`);
+      if (autoSb) autoSb.classList.add("active");
+      document.querySelectorAll(".bn-btn").forEach(b => {
+        const handler = b.getAttribute("onclick") || "";
+        if (handler.includes(`'${pageId}'`)) b.classList.add("active");
+      });
+
+      const backBtn = document.getElementById("topBackBtn");
+      if (backBtn) {
+        backBtn.style.display = PAGE_HISTORY.length > 0 && pageId !== "kiosk" ? "inline-flex" : "none";
+      }
+
+      toggleSidebar(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function goBackPage() {
+      if (PAGE_HISTORY.length === 0) return;
+      const prevId = PAGE_HISTORY.pop();
+      showPage(prevId, null, true);
+    }
+
+    // Z+ Hardened Role-Based Login Handler
+    async function handlePortalLogin() {
+      const id = String(document.getElementById("loginId")?.value || "").trim().toUpperCase();
+      const pin = String(document.getElementById("loginPin")?.value || "").trim();
+      const errEl = document.getElementById("loginError");
+      if (errEl) errEl.textContent = "";
+
+      if (Date.now() < empLoginLockUntil) {
+        const secs = Math.ceil((empLoginLockUntil - Date.now()) / 1000);
+        if (errEl) errEl.textContent = `🔒 Too many failed attempts. Please wait ${secs}s.`;
+        return;
+      }
+
+      if (!id || !pin) {
+        if (errEl) errEl.textContent = "Please enter both Employee Code (or ADMIN) and Security PIN.";
+        return;
+      }
+
+      // Fast Cache-First Login: open instantly when cached directory exists, sync in background!
+      const hadCache = typeof loadCachedData === "function" ? loadCachedData() : false;
+      const hasEmps = Boolean(window.CLOUD && Array.isArray(window.CLOUD.employees) && window.CLOUD.employees.length > 0);
+      if (!hadCache || !hasEmps) {
+        showGlobalLoader("Loading directory...");
+        try {
+          await syncAllData(false);
+        } finally {
+          hideGlobalLoader();
+        }
+      } else {
+        // Trigger fast background sync without blocking the user
+        setTimeout(() => {
+          if (navigator.onLine && typeof syncAllData === "function") syncAllData(false);
+        }, 150);
+      }
+
+      // 1. Master ADMIN Login via secure SHA-256 / Server Verification
+      if (id === "ADMIN") {
+        const verifyRes =
+          typeof verifyAdminMasterPin === "function"
+            ? await verifyAdminMasterPin(pin)
+            : { ok: false, error: "Security module unavailable." };
+
+        if (!verifyRes.ok) {
+          if (errEl) errEl.textContent = `❌ ${verifyRes.error || "Invalid Admin PIN."}`;
+          document.getElementById("loginPin").value = "";
+          return;
+        }
+
+        PAGE_HISTORY.length = 0;
+        const adminUser = { Emp_Code: "ADMIN", Full_Name: "System Administrator", Role: "Admin", PIN: pin };
+        if (typeof setSessionUser === "function") setSessionUser(adminUser, "ADMIN");
+        else {
+          window.CURRENT_ROLE = "ADMIN";
+          window.CURRENT_USER = adminUser;
+        }
+        document.getElementById("security-lock").style.display = "none";
+        document.getElementById("app-shell").style.display = "flex";
+        initAdminPortal();
+        return;
+      }
+
+      // 2. Staff / Employee-Admin Login
+      const emp = typeof findEmployee === "function" ? findEmployee(id) : null;
+      if (!emp || String(emp.PIN || "") !== pin) {
+        empLoginFails++;
+        document.getElementById("loginPin").value = "";
+        if (empLoginFails >= 5) {
+          empLoginLockUntil = Date.now() + 45000;
+          empLoginFails = 0;
+          if (errEl) errEl.textContent = "🔒 5 invalid login attempts! Locked for 45 seconds.";
+        } else {
+          if (errEl) errEl.textContent = `❌ Invalid Employee Code or PIN (${5 - empLoginFails} attempt(s) left).`;
+        }
+        return;
+      }
+
+      if (String(emp.Status || "Active").toLowerCase() !== "active") {
+        if (errEl) errEl.textContent = "❌ Your account is Inactive. Please contact Administration.";
+        return;
+      }
+
+      empLoginFails = 0;
+      PAGE_HISTORY.length = 0;
+
+      const isAdminRole = String(emp.Role || "").trim().toLowerCase() === "admin";
+      if (isAdminRole) {
+        if (typeof setSessionUser === "function") setSessionUser(emp, "ADMIN");
+        else {
+          window.CURRENT_ROLE = "ADMIN";
+          window.CURRENT_USER = emp;
+        }
+        document.getElementById("security-lock").style.display = "none";
+        document.getElementById("app-shell").style.display = "flex";
+        initAdminPortal();
+      } else {
+        if (typeof setSessionUser === "function") setSessionUser(emp, "EMPLOYEE");
+        else {
+          window.CURRENT_ROLE = "EMPLOYEE";
+          window.CURRENT_USER = emp;
+        }
+        document.getElementById("security-lock").style.display = "none";
+        document.getElementById("app-shell").style.display = "flex";
+        initEmployeePortal();
+      }
+    }
+
+    async function enterSharedKiosk() {
+      showGlobalLoader("Launching Shared Kiosk Terminal...");
+      try {
+        const synced = await syncAllData(false);
+        if (!synced && typeof loadCachedData === "function") loadCachedData();
+      } finally {
+        hideGlobalLoader();
+      }
+      PAGE_HISTORY.length = 0;
+      if (typeof setSessionUser === "function") setSessionUser(null, "KIOSK");
+      else window.CURRENT_ROLE = "KIOSK";
+      document.getElementById("security-lock").style.display = "none";
+      document.getElementById("app-shell").style.display = "flex";
+      initKioskMode();
+    }
+
+    function openSystemDiagnosticsModal() {
+      const body = document.getElementById("sysDiagBody");
+      const modal = document.getElementById("sysDiagModal");
+      if (!body || !modal) return;
+      const tel = typeof getDeviceTelemetry === "function" ? getDeviceTelemetry() : { deviceId: "-", platform: "-", tz: "-" };
+      const qCount = typeof getOfflineQueueCount === "function" ? getOfflineQueueCount() : 0;
+      const theme = document.body.getAttribute("data-theme") || "royal";
+      const s = (window.CLOUD && window.CLOUD.settings) || {};
+      const escFn = typeof escapeHtml === "function" ? escapeHtml : (x => String(x ?? ""));
+      body.innerHTML = `
+        <div>• <strong>Session Role:</strong> ${escFn(window.CURRENT_ROLE || "GUEST")}</div>
+        <div>• <strong>Network State:</strong> ${navigator.onLine ? "🟢 Online" : "📴 Offline"}</div>
+        <div>• <strong>Queued Offline Records:</strong> ${escFn(qCount)}</div>
+        <div>• <strong>Device ID:</strong> ${escFn(tel.deviceId)}</div>
+        <div>• <strong>GPS Fence Rule:</strong> ${s.GPS_RULE !== "OFF" ? `ON (${escFn(s.GPS_RADIUS || 40)}m)` : "OFF"}</div>
+        <div>• <strong>Selfie Verification:</strong> ${s.SELFIE_RULE !== "OFF" ? "Mandatory" : "Optional"}</div>
+        <div>• <strong>Active Theme:</strong> ${escFn(theme.toUpperCase())}</div>
+      `;
+      modal.style.display = "flex";
+    }
+
+    async function forceClearSwCache() {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: "CLEAR_ALL_CACHES" });
+      }
+      if (typeof showToastMessage === "function") showToastMessage("🧹 App cache refreshed. Reloading...", "info");
+      setTimeout(() => location.reload(), 600);
+    }
+
+    function stopAllMediaStreams() {
+      try {
+        document.querySelectorAll("video").forEach(v => {
+          if (v.srcObject && typeof v.srcObject.getTracks === "function") {
+            v.srcObject.getTracks().forEach(t => t.stop());
+            v.srcObject = null;
+          }
+        });
+      } catch (_) {}
+    }
+
+    function logoutPortal() {
+      if (confirm("Are you sure you want to securely log out?")) {
+        stopAllMediaStreams();
+        if (typeof clearSessionUser === "function") clearSessionUser();
+        location.reload();
+      }
+    }
+
+    // Handle PWA App Icon Shortcuts (?mode=admin | ?mode=kiosk | ?mode=staff)
+    (function handlePwaShortcuts() {
+      try {
+        const mode = new URLSearchParams(window.location.search).get("mode");
+        if (mode === "admin") {
+          const idEl = document.getElementById("loginId");
+          const pinEl = document.getElementById("loginPin");
+          if (idEl) idEl.value = "ADMIN";
+          if (pinEl) setTimeout(() => pinEl.focus(), 100);
+        } else if (mode === "kiosk") {
+          setTimeout(() => enterSharedKiosk(), 150);
+        } else if (mode === "staff") {
+          const idEl = document.getElementById("loginId");
+          if (idEl) setTimeout(() => idEl.focus(), 100);
+        }
+      } catch (_) {}
+    })();
+  </script>
+</body>
+</html>
