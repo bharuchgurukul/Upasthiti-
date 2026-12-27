@@ -2900,6 +2900,7 @@
             <div><label>🛡️ Block Weak Staff PINs</label><select id="ftStrictPin"><option value="ON" ${s.STRICT_PIN_POLICY !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.STRICT_PIN_POLICY === "OFF" ? "selected" : ""}>OFF</option></select></div>
             <div><label>⚠️ Critical Action PIN Confirm</label><select id="ftCritConfirm"><option value="ON" ${s.REQUIRE_ADMIN_CONFIRM !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.REQUIRE_ADMIN_CONFIRM === "OFF" ? "selected" : ""}>OFF</option></select></div>
             <div><label>⏱️ Rapid Punch Cooldown (Mins)</label><input id="ftCooldown" type="number" min="0" max="30" value="${esc(s.PUNCH_COOLDOWN_MINS ?? 2)}"></div>
+            <div><label>⏳ Repeat IN Lock (Mins)</label><input id="ftInCooldown" type="number" min="0" max="180" value="${esc(s.IN_REPEAT_COOLDOWN_MINS ?? 30)}"></div>
             <div><label>📱 Server Device Lock (1 Phone = 1 Staff)</label><select id="ftDeviceLock"><option value="ON" ${s.ENABLE_SERVER_DEVICE_LOCK !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.ENABLE_SERVER_DEVICE_LOCK === "OFF" ? "selected" : ""}>OFF</option></select></div>
           </div>
           <button class="btn btn-primary btn-block" id="ftSaveSecBtn">🛡️ Apply SmartGuard Rules</button>
@@ -2968,6 +2969,7 @@
         STRICT_PIN_POLICY: document.getElementById("ftStrictPin").value,
         REQUIRE_ADMIN_CONFIRM: document.getElementById("ftCritConfirm").value,
         PUNCH_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftCooldown").value ?? 2)),
+        IN_REPEAT_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftInCooldown") ? document.getElementById("ftInCooldown").value : 30)),
         ENABLE_SERVER_DEVICE_LOCK: document.getElementById("ftDeviceLock") ? document.getElementById("ftDeviceLock").value : "ON"
       });
     }

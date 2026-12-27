@@ -1,7 +1,7 @@
 /**
  * ==========================================================================
  * SHREE SWAMINARAYAN GURUKUL INTERNATIONAL SCHOOL • BHARUCH
- * Upasthiti (उपस्थिति) — SmartGuard Hardened PWA Service Worker (sw.js)
+ * UPASTHITI — SmartGuard Hardened PWA Service Worker (sw.js)
  * ==========================================================================
  * Multi-Layer Caching & Security Architecture (100% Pure English):
  *  - Layer 1 (Navigation / HTML): Network-First with Cached Shell & Built-in
@@ -16,7 +16,7 @@
  * ==========================================================================
  */
 
-const SW_VERSION = "upasthiti-smartguard-v10";
+const SW_VERSION = "upasthiti-smartguard-v12";
 const STATIC_CACHE = `${SW_VERSION}-static`;
 const RUNTIME_CACHE = `${SW_VERSION}-runtime`;
 const MAX_RUNTIME_ENTRIES = 60;

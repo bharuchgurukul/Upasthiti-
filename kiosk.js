@@ -419,9 +419,25 @@
     const logs = (cloud().attendance || []).filter(
       r => String(r.Emp_Code || "").toUpperCase() === code && normKioskDate(r.Date) === today
     );
-    const inLog = logs.find(r => String(r.Type || r.Action || "").toUpperCase() === "IN") || null;
+    const inLogs = logs.filter(r => String(r.Type || r.Action || "").toUpperCase() === "IN");
+    const inLog = inLogs[0] || null;
     const outLog = logs.find(r => String(r.Type || r.Action || "").toUpperCase() === "OUT") || null;
-    return { inLog, outLog, hasIn: Boolean(inLog), hasOut: Boolean(outLog) };
+    let lastInLog = inLogs.length ? inLogs[inLogs.length - 1] : null;
+    let lastInMins = null;
+    inLogs.forEach(r => {
+      const m = typeof global.parseTimeMinsSafe === "function" ? global.parseTimeMinsSafe(r.Time) : null;
+      if (m !== null && (lastInMins === null || m >= lastInMins)) {
+        lastInMins = m;
+        lastInLog = r;
+      }
+    });
+    const inCooldownMins = Math.max(0, Number((cloud().settings || {}).IN_REPEAT_COOLDOWN_MINS ?? 30));
+    const now = new Date();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const elapsed = lastInMins !== null ? nowMins - lastInMins : -1;
+    const inLocked = Boolean(lastInLog && inCooldownMins > 0 && elapsed >= 0 && elapsed < inCooldownMins);
+    const inMinsLeft = inLocked ? Math.ceil(inCooldownMins - elapsed) : 0;
+    return { inLog, lastInLog, outLog, hasIn: Boolean(inLog), hasOut: Boolean(outLog), inLocked, inMinsLeft, inCooldownMins };
   }
 
   function detectNextPunchTypeForEmp(empCode) {
@@ -625,9 +641,8 @@
 
         <div id="kioskMsgBox" style="min-height:22px;font-size:0.82rem;font-weight:700;margin:8px 0 10px;"></div>
 
-        <div class="row-3">
+        <div class="row-2">
           <button class="btn btn-green" data-kiosk-punch="IN">✅ Punch IN</button>
-          <button class="btn btn-amber" data-kiosk-punch="TEMP_EXIT">🚶 Break / Exit</button>
           <button class="btn btn-danger" data-kiosk-punch="OUT">🚪 Punch OUT</button>
         </div>
       </div>
@@ -1090,12 +1105,18 @@
 
     resetKioskAuthFailures();
 
-    // STRICT ONCE-PER-DAY CHECK for PIN punch too!
+    // Disable Break/Exit, enforce 30-min IN cooldown & once-per-day OUT lock for PIN punch
+    if (punchType === "TEMP_EXIT" || punchType === "BREAK") {
+      setMsg("var(--amber)", "ℹ️ Break / Exit punch option is disabled.");
+      return;
+    }
     const today = todayStr();
     const stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
-    if (punchType === "IN" && stToday.hasIn) {
-      setMsg("var(--amber)", `✅ Already checked IN today at ${stToday.inLog.Time}. Only 1 IN allowed.`);
-      if (typeof global.speakEnglish === "function") global.speakEnglish(`Already checked in today at ${stToday.inLog.Time}.`);
+    if (punchType === "IN" && stToday.inLocked) {
+      setMsg("var(--amber)", `⏳ IN locked for ${stToday.inCooldownMins} min (${stToday.inMinsLeft} min left). Last IN: ${stToday.lastInLog.Time}.`);
+      if (typeof global.speakEnglish === "function") {
+        global.speakEnglish(`Already checked in at ${stToday.lastInLog.Time}. Please try again after ${stToday.inMinsLeft} minutes.`);
+      }
       return;
     }
     if (punchType === "OUT" && !stToday.hasIn) {

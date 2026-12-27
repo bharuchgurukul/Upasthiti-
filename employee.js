@@ -600,10 +600,39 @@
       `
       : "";
 
-    const inLog = myTodayLogs.find(r => String(r.Type || r.Action || "").toUpperCase() === "IN") || null;
+    const inLogs = myTodayLogs.filter(r => String(r.Type || r.Action || "").toUpperCase() === "IN");
+    const inLog = inLogs[0] || null;
     const outLog = myTodayLogs.find(r => String(r.Type || r.Action || "").toUpperCase() === "OUT") || null;
     const hasIn = Boolean(inLog);
     const hasOut = Boolean(outLog);
+    const inCooldownMins = Math.max(0, Number(s.IN_REPEAT_COOLDOWN_MINS ?? 30));
+    const latestInInfo = (() => {
+      if (!inLogs.length) return { lastInLog: null, locked: false, minsLeft: 0, unlockTimeStr: "" };
+      let lastInLog = inLogs[inLogs.length - 1];
+      let lastMins = null;
+      inLogs.forEach(r => {
+        const m = parseMinutesFromTimeStr(r.Time);
+        if (m !== null && (lastMins === null || m >= lastMins)) {
+          lastMins = m;
+          lastInLog = r;
+        }
+      });
+      if (inCooldownMins <= 0 || lastMins === null) {
+        return { lastInLog, locked: false, minsLeft: 0, unlockTimeStr: "" };
+      }
+      const now = new Date();
+      const nowMins = now.getHours() * 60 + now.getMinutes();
+      const elapsed = nowMins - lastMins;
+      const locked = elapsed >= 0 && elapsed < inCooldownMins;
+      const minsLeft = locked ? Math.ceil(inCooldownMins - elapsed) : 0;
+      const unlockTotal = (lastMins + inCooldownMins) % (24 * 60);
+      const uh = Math.floor(unlockTotal / 60);
+      const um = unlockTotal % 60;
+      const ap = uh >= 12 ? "PM" : "AM";
+      const uh12 = uh % 12 || 12;
+      const unlockTimeStr = `${String(uh12).padStart(2, "0")}:${String(um).padStart(2, "0")} ${ap}`;
+      return { lastInLog, locked, minsLeft, unlockTimeStr };
+    })();
     const shiftStart = s.LATE_CUTOFF_TIME || "08:00";
     const shiftEnd = s.SHIFT_END_TIME || "17:30";
     const outExtraMins = (() => {
@@ -658,13 +687,17 @@
             <button type="button" class="btn btn-outline btn-sm" id="empWakeLockBtn" title="Keep screen awake for continuous live GPS monitoring">${EMP_STATE.wakeLock ? "🟢 Screen Locked ON" : "🔋 Keep Screen ON"}</button>
           </div>
 
-          <div class="row-3" style="margin-top:14px;">
-            <button class="btn btn-green" data-emp-punch="IN" ${hasIn ? "disabled style='opacity:0.55;cursor:not-allowed;'" : ""}>${hasIn ? `✅ IN (${esc(inLog.Time)})` : "✅ PUNCH IN"}</button>
-            <button class="btn btn-amber" data-emp-punch="TEMP_EXIT" ${!hasIn || hasOut ? "disabled style='opacity:0.55;cursor:not-allowed;'" : ""}>🚶 Break / Exit</button>
+          <div class="row-2" style="margin-top:14px;">
+            <button class="btn btn-green" data-emp-punch="IN" ${latestInInfo.locked ? "disabled style='opacity:0.55;cursor:not-allowed;'" : ""}>${latestInInfo.locked ? `⏳ IN Locked (${latestInInfo.minsLeft}m left)` : hasIn ? "🔁 PUNCH IN AGAIN" : "✅ PUNCH IN"}</button>
             <button class="btn btn-danger" data-emp-punch="OUT" ${!hasIn || hasOut ? "disabled style='opacity:0.55;cursor:not-allowed;'" : ""}>${hasOut ? `✅ OUT (${esc(outLog.Time)})` : "🚪 PUNCH OUT"}</button>
           </div>
+          ${
+            latestInInfo.locked
+              ? `<div style="margin-top:8px;font-size:0.75rem;color:#b45309;font-weight:700;">⏳ Checked IN at ${esc(latestInInfo.lastInLog.Time)}. Re-punch IN unlocks after ${inCooldownMins} min (at <strong>${esc(latestInInfo.unlockTimeStr)}</strong>).</div>`
+              : ""
+          }
           <p style="font-size:0.72rem;color:var(--text-muted);margin-top:10px;">
-            ${gpsRuleOn ? `Security Rule: Strictly 1 IN &amp; 1 OUT per day within <strong>${esc(s.GPS_RADIUS || 40)}m</strong>.` : "Strictly 1 IN &amp; 1 OUT per day."}
+            ${gpsRuleOn ? `Security Rule: IN unlocks after <strong>${inCooldownMins} min</strong> • 1 OUT per day within <strong>${esc(s.GPS_RADIUS || 40)}m</strong>.` : `IN unlocks after <strong>${inCooldownMins} min</strong> • 1 OUT per day.`}
             ${user.Photo_URL ? " • Face verified against profile photo." : " • Upload profile photo in Admin for face verification."}
           </p>
         </div>
@@ -751,6 +784,19 @@
     const wakeBtn = document.getElementById("empWakeLockBtn");
     if (wakeBtn) wakeBtn.addEventListener("click", toggleEmpWakeLock);
     updateMoveGuardBanner();
+
+    // Auto-refresh PUNCH IN button state so it re-enables automatically after 30 minutes
+    if (EMP_STATE.inUnlockTimer) {
+      clearInterval(EMP_STATE.inUnlockTimer);
+      EMP_STATE.inUnlockTimer = null;
+    }
+    if (latestInInfo.locked) {
+      EMP_STATE.inUnlockTimer = setInterval(() => {
+        if (!EMP_STATE.isPunching && document.getElementById("page-emp-punch")?.classList.contains("active")) {
+          renderEmpPunchPage();
+        }
+      }, 20000);
+    }
   }
 
   function showFenceVoiceWarning(distance, maxRadius, customHindiMsg) {
@@ -875,15 +921,36 @@
     const selfieRuleOn = s.SELFIE_RULE !== "OFF";
     const today = todayStr();
 
-    // 1. STRICT ONCE-PER-DAY IN & OUT LOCK
+    // 1. Disable Break/Exit, enforce 30-min IN cooldown & once-per-day OUT lock
+    if (punchType === "TEMP_EXIT" || punchType === "BREAK") {
+      return notifyToast("ℹ️ Break / Exit punch option is disabled.", "warn");
+    }
     const todayLogs = (cloud().attendance || []).filter(
       r => String(r.Emp_Code || "").toUpperCase() === String(user.Emp_Code).toUpperCase() && normDate(r.Date) === today
     );
-    const existingIn = todayLogs.find(r => String(r.Type || r.Action || "").toUpperCase() === "IN");
+    const inLogsToday = todayLogs.filter(r => String(r.Type || r.Action || "").toUpperCase() === "IN");
+    const existingIn = inLogsToday[0] || null;
     const existingOut = todayLogs.find(r => String(r.Type || r.Action || "").toUpperCase() === "OUT");
-    if (punchType === "IN" && existingIn) {
-      if (typeof global.speakEnglish === "function") global.speakEnglish(`Already checked in today at ${existingIn.Time}.`);
-      return notifyToast(`✅ Already checked IN today at ${existingIn.Time}. Only 1 IN punch allowed.`, "warn");
+    if (punchType === "IN" && inLogsToday.length > 0) {
+      const inCooldown = Math.max(0, Number(s.IN_REPEAT_COOLDOWN_MINS ?? 30));
+      let lastIn = inLogsToday[inLogsToday.length - 1];
+      let lastMins = null;
+      inLogsToday.forEach(r => {
+        const m = parseMinutesFromTimeStr(r.Time);
+        if (m !== null && (lastMins === null || m >= lastMins)) {
+          lastMins = m;
+          lastIn = r;
+        }
+      });
+      const nowObj = new Date();
+      const nowMins = nowObj.getHours() * 60 + nowObj.getMinutes();
+      if (inCooldown > 0 && lastMins !== null && nowMins - lastMins >= 0 && nowMins - lastMins < inCooldown) {
+        const waitMins = Math.ceil(inCooldown - (nowMins - lastMins));
+        if (typeof global.speakEnglish === "function") {
+          global.speakEnglish(`Already checked in at ${lastIn.Time}. Please try again after ${waitMins} minutes.`);
+        }
+        return notifyToast(`⏳ IN locked for ${inCooldown} min (${waitMins} min left). Last IN: ${lastIn.Time}.`, "warn");
+      }
     }
     if (punchType === "OUT" && !existingIn) {
       if (typeof global.speakEnglish === "function") global.speakEnglish("Please punch in first.");
@@ -1028,9 +1095,7 @@
 
       const doneMsg = punchType === "IN"
         ? `Face verified. Punch in done for ${user.Full_Name}.`
-        : punchType === "OUT"
-          ? `Face verified. Punch out done for ${user.Full_Name}.`
-          : `Break exit recorded for ${user.Full_Name}.`;
+        : `Face verified. Punch out done for ${user.Full_Name}.`;
       if (typeof global.speakEnglish === "function") global.speakEnglish(doneMsg);
 
       notifyPopup(
