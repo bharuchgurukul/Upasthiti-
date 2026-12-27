@@ -217,10 +217,10 @@
     }
   }
 
-  async function safePostCloud(payload, reqKey) {
+  async function safePostCloud(payload, reqKey, autoSyncAfter = true) {
     if (typeof global.postCloud !== "function") return { ok: false, error: "postCloud API is unavailable" };
     try {
-      return await global.postCloud(payload, reqKey);
+      return await global.postCloud(payload, reqKey, autoSyncAfter);
     } catch (err) {
       return { ok: false, error: err && err.message ? err.message : "Network error" };
     }
@@ -2164,19 +2164,27 @@
   }
 
   async function decideLeave(empId, fromDate, status, leaveObj) {
-    const res = await safePostCloud({ action: "UPDATE_LEAVE_STATUS", empId, fromDate, status }, uniqueKey(`LV_${empId}_${status}`));
+    const target =
+      leaveObj ||
+      (cloud().leaves || []).find(
+        l => String(l.Emp_Code || "") === String(empId || "") && String(l.From_Date || l.From || "") === String(fromDate || "")
+      );
+    const prevStatus = target ? target.Status : "";
+    if (target) target.Status = status;
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+    renderAdmApprovals();
+    renderAdmDashboard();
+    notifyToast(`⏳ Saving leave ${status}...`);
+
+    const res = await safePostCloud({ action: "UPDATE_LEAVE_STATUS", empId, fromDate, status }, uniqueKey(`LV_${empId}_${status}`), false);
     if (res.ok) {
-      const target =
-        leaveObj ||
-        (cloud().leaves || []).find(
-          l => String(l.Emp_Code || "") === String(empId || "") && String(l.From_Date || l.From || "") === String(fromDate || "")
-        );
-      if (target) target.Status = status;
       logLocalAudit("LEAVE_" + status, `${empId} (${fromDate})`);
       notifyToast(`✅ Leave marked as ${status}.`);
+    } else {
+      if (target) target.Status = prevStatus;
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
       renderAdmApprovals();
       renderAdmDashboard();
-    } else {
       notifyToast(`❌ Failed to update leave: ${res.error || "Unknown error"}`);
     }
   }
@@ -2226,17 +2234,32 @@
   }
 
   async function decideOT(empId, date, status, rowObj) {
-    const res = await safePostCloud({ action: "UPDATE_OT_STATUS", empId, date, status }, uniqueKey(`OT_${empId}_${status}`));
+    const target =
+      rowObj ||
+      (cloud().attendance || []).find(r => String(r.Emp_Code || "") === String(empId || "") && String(r.Date || "") === String(date || ""));
+    const prevStatus = target ? target.OT_Status : "";
+    const rowId = target && target.ID ? String(target.ID).trim() : "";
+
+    // Instant 1-click optimistic update (feels instant; rolls back only if server fails!)
+    if (target) target.OT_Status = status;
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+    renderAdmApprovals();
+    renderAdmDashboard();
+    notifyToast(`⏳ Saving OT ${status}...`);
+
+    const res = await safePostCloud(
+      { action: "UPDATE_OT_STATUS", rowId, empId, date, status },
+      uniqueKey(`OT_${empId}_${rowId || date}_${status}`),
+      false
+    );
     if (res.ok) {
-      const target =
-        rowObj ||
-        (cloud().attendance || []).find(r => String(r.Emp_Code || "") === String(empId || "") && String(r.Date || "") === String(date || ""));
-      if (target) target.OT_Status = status;
-      logLocalAudit("OT_" + status, `${empId} on ${date}`);
+      logLocalAudit("OT_" + status, `${empId} on ${date}${rowId ? " (" + rowId + ")" : ""}`);
       notifyToast(`✅ Overtime marked as ${status}.`);
+    } else {
+      if (target) target.OT_Status = prevStatus;
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
       renderAdmApprovals();
       renderAdmDashboard();
-    } else {
       notifyToast(`❌ Failed to update OT: ${res.error || "Unknown error"}`);
     }
   }

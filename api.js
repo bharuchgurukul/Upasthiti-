@@ -1389,6 +1389,7 @@
   global.getStaffPhotoVault = getStaffPhotoVault;
   global.savePunchPhotoVault = savePunchPhotoVault;
   global.getPunchPhotoVault = getPunchPhotoVault;
+  global.saveCloudCache = saveCloudCache;
   global.cacheStaffPhotoIfPossible = cacheStaffPhotoIfPossible;
   global.fetchRemoteStaffPhotoToVault = fetchRemoteStaffPhotoToVault;
   global.isVoiceMuted = isVoiceMuted;
