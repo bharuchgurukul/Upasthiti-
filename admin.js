@@ -38,6 +38,13 @@
       empCode: "ALL",
       selectedDate: ""
     },
+    dayInspector: {
+      query: "",
+      filter: "ALL", // ALL | LATE | FLAGS | FAILED
+      page: 1,
+      pageSize: 25
+    },
+    dayInspectorGroups: new Map(),
     approvalTab: "PENDING",
     approvalQuery: "",
     staffQuery: "",
@@ -943,43 +950,98 @@
       `;
     }).join("");
 
-    // Day Drilldown Inspector
-    let drillHtml = `<p style="font-size:.82rem;color:#64748b;margin:0;">Click any day on the monthly calendar above to inspect punches, GPS logs, working hours, or holiday details.</p>`;
+    // Day Drilldown Inspector — Scalable Master-Detail ("One Employee, One Row")
+    let drillHtml = `<p style="font-size:.82rem;color:#64748b;margin:0;">Click any day on the monthly calendar above to inspect daily summary, working hours, GPS logs, duplicates, and failed attempts.</p>`;
     if (cal.selectedDate) {
       const ds = cal.selectedDate;
       const hol = idxData.holidayMap.get(ds);
-      const dayLogs = (cloud().attendance || []).filter(
-        r => normDate(r.Date) === ds && (cal.empCode === "ALL" || String(r.Emp_Code || "").toUpperCase() === cal.empCode)
-      );
+      const summary = buildDayInspectorGroups(ds, cal.empCode);
+      ADMIN_STATE.dayInspectorGroups = summary.groupMap;
+      const diState = ADMIN_STATE.dayInspector;
+      const qDi = String(diState.query || "").trim().toLowerCase();
+
+      const filteredRows = summary.rows.filter(g => {
+        if (diState.filter === "LATE" && !g.isLate) return false;
+        if (diState.filter === "FLAGS" && g.dupCount === 0 && g.flagCount === 0) return false;
+        if (diState.filter === "FAILED" && g.failedCount === 0) return false;
+        if (qDi && !`${g.code} ${g.name} ${g.status}`.toLowerCase().includes(qDi)) return false;
+        return true;
+      });
+
+      const showAll = diState.pageSize === 0;
+      const totalPages = showAll ? 1 : Math.max(1, Math.ceil(filteredRows.length / diState.pageSize));
+      const safePage = Math.min(Math.max(1, diState.page), totalPages);
+      diState.page = safePage;
+      const visibleRows = showAll
+        ? filteredRows
+        : filteredRows.slice((safePage - 1) * diState.pageSize, safePage * diState.pageSize);
+
       drillHtml = `
         <div style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <strong>📅 Day Inspector: ${esc(ds)} ${hol ? `• 🎉 ${esc(hol)}` : ""}</strong>
-          <span class="pill pill-blue">${dayLogs.length} Punch Records</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <span class="pill pill-blue">${summary.rows.length} Staff</span>
+            <span class="pill pill-green">${summary.rawCount} Raw Punches</span>
+            ${summary.totalFailed > 0 ? `<span class="pill pill-red">${summary.totalFailed} Failed</span>` : ""}
+          </div>
+        </div>
+        <div class="adm-toolbar" style="margin-bottom:8px;">
+          <input id="dayInspSearch" placeholder="🔍 Search Code or Name..." value="${esc(diState.query)}">
+          <select id="dayInspFilter">
+            <option value="ALL" ${diState.filter === "ALL" ? "selected" : ""}>All Staff (${summary.rows.length})</option>
+            <option value="LATE" ${diState.filter === "LATE" ? "selected" : ""}>Late Only (${summary.lateCount})</option>
+            <option value="FLAGS" ${diState.filter === "FLAGS" ? "selected" : ""}>Duplicates / Flags (${summary.flaggedStaffCount})</option>
+            <option value="FAILED" ${diState.filter === "FAILED" ? "selected" : ""}>Failed Attempts (${summary.failedStaffCount})</option>
+          </select>
+          <select id="dayInspPageSize">
+            <option value="25" ${diState.pageSize === 25 ? "selected" : ""}>25 / page</option>
+            <option value="50" ${diState.pageSize === 50 ? "selected" : ""}>50 / page</option>
+            <option value="100" ${diState.pageSize === 100 ? "selected" : ""}>100 / page</option>
+            <option value="0" ${diState.pageSize === 0 ? "selected" : ""}>Show All</option>
+          </select>
         </div>
         ${
-          dayLogs.length === 0
-            ? `<p style="font-size:.82rem;color:#64748b;">No punch records logged on ${esc(ds)}.</p>`
+          visibleRows.length === 0
+            ? `<p style="font-size:.82rem;color:#64748b;">No matching staff records on ${esc(ds)}.</p>`
             : `
               <div class="table-wrap">
-                <table>
-                  <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Time</th><th>Timing</th><th>Day Hrs</th><th>GPS</th><th>Flags</th><th>Photo</th></tr></thead>
+                <table style="min-width:860px;">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Name</th>
+                      <th>Status</th>
+                      <th>IN Time</th>
+                      <th>OUT Time</th>
+                      <th>Timing (Late / Early)</th>
+                      <th>Day Hrs</th>
+                      <th>GPS (m)</th>
+                      <th>Flags / Verification</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
                   <tbody>
-                    ${dayLogs
-                      .map(r => {
-                        const pUrl = safeUrl(r.Photo_URL);
-                        const flags = getPunchFlags(r, dayLogs);
-                        const dayHrs = formatWorkHrsText(getEmpDayWorkMins(dayLogs, r.Emp_Code));
+                    ${visibleRows
+                      .map(g => {
+                        const stClass = g.status === "Late"
+                          ? "pill-red"
+                          : g.status === "Half Day"
+                            ? "pill-amber"
+                            : g.status === "Absent"
+                              ? "pill-red"
+                              : "pill-green";
                         return `
-                          <tr>
-                            <td><strong>${esc(r.Emp_Code)}</strong></td>
-                            <td>${esc(r.Full_Name || r.Emp_Name || "-")}</td>
-                            <td><span class="pill ${String(r.Type || "").toUpperCase().includes("IN") ? "pill-green" : "pill-amber"}">${esc(r.Type || r.Action || "-")}</span></td>
-                            <td>${esc(r.Time || "-")}</td>
-                            <td>${renderTimingBadge(r.Time, r.Type || r.Action) || "-"}</td>
-                            <td><strong>${esc(dayHrs)}</strong></td>
-                            <td>${esc(r.GPS_Dist_m ?? r.Distance ?? "OK")}</td>
-                            <td>${flags.length === 0 ? `<span class="adm-badge-ok">Verified</span>` : flags.map(fl => `<span class="${fl.level === "danger" ? "adm-badge-danger" : "adm-badge-warn"}">${esc(fl.label)}</span>`).join(" ")}</td>
-                            <td>${pUrl ? `<button class="btn btn-outline btn-sm" data-dash-action="photo" data-url="${esc(pUrl)}">View</button>` : "-"}</td>
+                          <tr data-di-view="${esc(g.code)}" style="cursor:pointer;" title="Click to inspect all punch attempts for ${esc(g.name)}">
+                            <td><strong>${esc(g.code)}</strong></td>
+                            <td>${esc(g.name)}</td>
+                            <td><span class="pill ${stClass}">${esc(g.status)}</span></td>
+                            <td><strong>${esc(g.inTime || "—")}</strong></td>
+                            <td><strong>${esc(g.outTime || "—")}</strong></td>
+                            <td style="font-size:.74rem;white-space:nowrap;">${g.timingHtml}</td>
+                            <td><strong>${esc(g.dayHrs)}</strong></td>
+                            <td style="font-size:.74rem;white-space:nowrap;">${esc(g.gpsText)}</td>
+                            <td style="white-space:nowrap;">${g.flagsHtml}</td>
+                            <td><button type="button" class="btn btn-outline btn-sm" data-di-view="${esc(g.code)}">View (${g.totalAttempts})</button></td>
                           </tr>
                         `;
                       })
@@ -987,6 +1049,20 @@
                   </tbody>
                 </table>
               </div>
+              ${
+                !showAll && totalPages > 1
+                  ? `
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;font-size:.78rem;color:#475569;flex-wrap:wrap;gap:6px;">
+                      <span>Showing ${(safePage - 1) * diState.pageSize + 1}–${Math.min(safePage * diState.pageSize, filteredRows.length)} of ${filteredRows.length} staff</span>
+                      <div style="display:flex;gap:6px;">
+                        <button type="button" class="btn btn-outline btn-sm" data-di-page="${safePage - 1}" ${safePage <= 1 ? "disabled" : ""}>← Prev</button>
+                        <span style="padding:5px 8px;font-weight:800;">Page ${safePage} / ${totalPages}</span>
+                        <button type="button" class="btn btn-outline btn-sm" data-di-page="${safePage + 1}" ${safePage >= totalPages ? "disabled" : ""}>Next →</button>
+                      </div>
+                    </div>
+                  `
+                  : ""
+              }
             `
         }
       `;
@@ -1527,7 +1603,21 @@
       const calDateEl = e.target.closest("[data-cal-date]");
       if (calDateEl) {
         ADMIN_STATE.calendar.selectedDate = calDateEl.getAttribute("data-cal-date");
+        ADMIN_STATE.dayInspector.page = 1;
         renderAdmDashboard();
+        return;
+      }
+
+      const diPageBtn = e.target.closest("[data-di-page]");
+      if (diPageBtn && !diPageBtn.disabled) {
+        ADMIN_STATE.dayInspector.page = Math.max(1, Number(diPageBtn.getAttribute("data-di-page") || 1));
+        renderAdmDashboard();
+        return;
+      }
+
+      const diViewEl = e.target.closest("[data-di-view]");
+      if (diViewEl) {
+        openDayInspectorModal(diViewEl.getAttribute("data-di-view"));
         return;
       }
 
@@ -1587,7 +1677,32 @@
     const cm = document.getElementById("calMonthSel");
     if (cm) cm.addEventListener("change", ev => { ADMIN_STATE.calendar.month = Number(ev.target.value); ADMIN_STATE.calendar.selectedDate = ""; renderAdmDashboard(); });
     const ce = document.getElementById("calEmpSel");
-    if (ce) ce.addEventListener("change", ev => { ADMIN_STATE.calendar.empCode = ev.target.value; renderAdmDashboard(); });
+    if (ce) ce.addEventListener("change", ev => { ADMIN_STATE.calendar.empCode = ev.target.value; ADMIN_STATE.dayInspector.page = 1; renderAdmDashboard(); });
+    const diSearch = document.getElementById("dayInspSearch");
+    if (diSearch) {
+      diSearch.addEventListener("input", ev => {
+        ADMIN_STATE.dayInspector.query = ev.target.value;
+        ADMIN_STATE.dayInspector.page = 1;
+        renderAdmDashboard();
+        restoreInputFocus("dayInspSearch");
+      });
+    }
+    const diFilter = document.getElementById("dayInspFilter");
+    if (diFilter) {
+      diFilter.addEventListener("change", ev => {
+        ADMIN_STATE.dayInspector.filter = ev.target.value;
+        ADMIN_STATE.dayInspector.page = 1;
+        renderAdmDashboard();
+      });
+    }
+    const diSize = document.getElementById("dayInspPageSize");
+    if (diSize) {
+      diSize.addEventListener("change", ev => {
+        ADMIN_STATE.dayInspector.pageSize = Number(ev.target.value);
+        ADMIN_STATE.dayInspector.page = 1;
+        renderAdmDashboard();
+      });
+    }
     const bfBtn = document.getElementById("bfSubmitBtn");
     if (bfBtn) bfBtn.addEventListener("click", submitAdminBackfillPunch);
     const mvDateEl = document.getElementById("mvDateFilter");
@@ -1838,6 +1953,327 @@
     const ap = h >= 12 ? "PM" : "AM";
     h = h % 12 || 12;
     return `${String(h).padStart(2, "0")}:${mins} ${ap}`;
+  }
+
+  function buildDayInspectorGroups(dateStr, empFilter = "ALL") {
+    const s = getSettings();
+    const maxRadius = Number(s.GPS_RADIUS || 40);
+    const halfDayHrs = Number(s.HALF_DAY_HOURS || 4);
+    const selfieRequired = s.SELFIE_RULE !== "OFF";
+    const filterUpper = String(empFilter || "ALL").toUpperCase();
+
+    // O(E) Employee directory map supporting both "EMP102" and bare numeric "102"
+    const empByCode = new Map();
+    const empByDigits = new Map();
+    (cloud().employees || []).forEach(e => {
+      const code = String(e.Emp_Code || "").toUpperCase().trim();
+      if (!code) return;
+      empByCode.set(code, e);
+      const digits = code.replace(/\D/g, "");
+      if (digits && !empByDigits.has(digits)) empByDigits.set(digits, e);
+    });
+
+    const resolveEmp = rawCode => {
+      const c = String(rawCode || "").toUpperCase().trim();
+      if (!c) return { code: "UNKNOWN", name: "Unknown Staff" };
+      const exact = empByCode.get(c);
+      if (exact) return { code: String(exact.Emp_Code).toUpperCase().trim(), name: exact.Full_Name || c };
+      const digits = c.replace(/\D/g, "");
+      const byNum = digits ? empByDigits.get(digits) : null;
+      if (byNum) return { code: String(byNum.Emp_Code).toUpperCase().trim(), name: byNum.Full_Name || c };
+      return { code: c, name: c };
+    };
+
+    const byEmp = new Map();
+    const ensureBucket = rawCode => {
+      const info = resolveEmp(rawCode);
+      if (filterUpper !== "ALL" && info.code !== filterUpper) return null;
+      if (!byEmp.has(info.code)) {
+        byEmp.set(info.code, { code: info.code, name: info.name, rawLogs: [], failedLogs: [] });
+      }
+      return byEmp.get(info.code);
+    };
+
+    // Single O(N) pass over Attendance_Logs for selected date
+    let rawCount = 0;
+    const attAll = cloud().attendance || [];
+    for (let i = 0; i < attAll.length; i++) {
+      const r = attAll[i];
+      if (normDate(r.Date) !== dateStr) continue;
+      const bucket = ensureBucket(r.Emp_Code);
+      if (!bucket) continue;
+      if ((!bucket.name || bucket.name === bucket.code) && (r.Full_Name || r.Emp_Name)) {
+        const candidate = String(r.Full_Name || r.Emp_Name).trim();
+        if (candidate && candidate.toUpperCase() !== bucket.code) bucket.name = candidate;
+      }
+      bucket.rawLogs.push(r);
+      rawCount++;
+    }
+
+    // Single O(A) pass over Audit_Logs to include BLOCKED / FAILED punch attempts (no Code.gs change needed!)
+    const failedReasonMap = {
+      BLOCKED_OUTSIDE_FENCE: "Outside GPS Fence",
+      BLOCKED_INVALID_GPS: "Invalid GPS Reading",
+      BLOCKED_DEVICE_MISMATCH: "Device Mismatch",
+      BLOCKED_IN_COOLDOWN: "Rapid Punch / 30m IN Lock",
+      BLOCKED_DUPLICATE_IN: "Duplicate IN Blocked",
+      BLOCKED_DUPLICATE_OUT: "Duplicate OUT Blocked",
+      BLOCKED_OUT_WITHOUT_IN: "OUT Without IN",
+      BLOCKED_INACTIVE_PUNCH: "Inactive Account",
+      BLOCKED_TEMP_EXIT: "Break/Exit Disabled"
+    };
+    const auditAll = cloud().auditLogs || [];
+    let totalFailed = 0;
+    for (let i = 0; i < auditAll.length; i++) {
+      const a = auditAll[i];
+      const act = String(a.Action || a.Event_Type || "").toUpperCase().trim();
+      if (!failedReasonMap[act]) continue;
+      const tsStr = String(a.Timestamp || "");
+      const aDate = normDate(tsStr.slice(0, 10));
+      if (aDate !== dateStr) continue;
+      const bucket = ensureBucket(a.User || a.Emp_Code);
+      if (!bucket) continue;
+      const timeMatch = tsStr.match(/(\d{1,2}):(\d{2})/);
+      let fmtTime = timeMatch ? `${timeMatch[1]}:${timeMatch[2]}` : "—";
+      if (timeMatch) {
+        const h24 = parseInt(timeMatch[1], 10);
+        const m = timeMatch[2];
+        const ap = h24 >= 12 ? "PM" : "AM";
+        fmtTime = `${String(h24 % 12 || 12).padStart(2, "0")}:${m} ${ap}`;
+      }
+      const det = String(a.Details || "");
+      const distMatch = det.match(/(\d+)\s*m/i);
+      bucket.failedLogs.push({
+        type: act.includes("OUT") && !act.includes("OUTSIDE") ? "OUT" : act.includes("IN") ? "IN" : "BLOCKED",
+        time: fmtTime,
+        sortMins: parseMinutesFromTimeStr(fmtTime) ?? 9999,
+        status: "FAILED",
+        reason: `${failedReasonMap[act]}${det ? " — " + det : ""}`,
+        gps: distMatch ? `${distMatch[1]}m` : "—",
+        photoUrl: ""
+      });
+      totalFailed++;
+    }
+
+    // If filtering a single employee who has 0 punches/fails, still show clean Absent row
+    if (filterUpper !== "ALL" && !byEmp.has(filterUpper)) {
+      const info = resolveEmp(filterUpper);
+      byEmp.set(info.code, { code: info.code, name: info.name, rawLogs: [], failedLogs: [] });
+    }
+
+    const rows = [];
+    const groupMap = new Map();
+    let lateCount = 0;
+    let flaggedStaffCount = 0;
+    let failedStaffCount = 0;
+
+    byEmp.forEach(bucket => {
+      const ins = [];
+      const outs = [];
+      const others = [];
+      bucket.rawLogs.forEach(r => {
+        const t = String(r.Type || r.Action || "").toUpperCase().trim();
+        const mins = parseMinutesFromTimeStr(r.Time);
+        const item = { raw: r, type: t || "PUNCH", time: String(r.Time || "—"), sortMins: mins ?? 9999 };
+        if (t === "IN") ins.push(item);
+        else if (t === "OUT") outs.push(item);
+        else others.push(item);
+      });
+      ins.sort((a, b) => a.sortMins - b.sortMins);
+      outs.sort((a, b) => a.sortMins - b.sortMins);
+
+      const firstValidIn = ins.length ? ins[0] : null;
+      const lastValidOut = outs.length ? outs[outs.length - 1] : null;
+      const dupInCount = Math.max(0, ins.length - 1);
+      const dupOutCount = Math.max(0, outs.length - 1);
+      const dupCount = dupInCount + dupOutCount;
+
+      let workMins = 0;
+      if (firstValidIn && lastValidOut && firstValidIn.sortMins < 9999 && lastValidOut.sortMins < 9999 && lastValidOut.sortMins > firstValidIn.sortMins) {
+        workMins = lastValidOut.sortMins - firstValidIn.sortMins;
+      }
+      const dayHrs = workMins > 0 ? formatWorkHrsText(workMins) : "—";
+
+      const isLate = Boolean(firstValidIn && isPunchLate(firstValidIn.time));
+      const isHalf = Boolean(firstValidIn && lastValidOut && workMins > 0 && workMins < halfDayHrs * 60);
+      const status = !firstValidIn && !lastValidOut
+        ? "Absent"
+        : isHalf
+          ? "Half Day"
+          : isLate
+            ? "Late"
+            : "Present";
+
+      // Combined Timing column
+      const timingParts = [];
+      if (firstValidIn) {
+        const tb = renderTimingBadge(firstValidIn.time, "IN");
+        if (tb) timingParts.push(tb);
+      }
+      if (lastValidOut) {
+        const tb = renderTimingBadge(lastValidOut.time, "OUT");
+        if (tb) timingParts.push(tb);
+      }
+      const timingHtml = timingParts.length ? timingParts.join(" <span style='color:#94a3b8;'>|</span> ") : "—";
+
+      // Compact GPS column: IN: 12m | OUT: 25m
+      const gpsFmt = it => {
+        if (!it) return "";
+        const d = it.raw.GPS_Dist_m ?? it.raw.Distance;
+        return d !== undefined && d !== "" ? `${d}m` : "OK";
+      };
+      const gpsParts = [];
+      if (firstValidIn) gpsParts.push(`IN: ${gpsFmt(firstValidIn)}`);
+      if (lastValidOut) gpsParts.push(`OUT: ${gpsFmt(lastValidOut)}`);
+      const gpsText = gpsParts.length ? gpsParts.join(" | ") : "—";
+
+      // Build chronological drill-down attempts for View modal
+      const attempts = [];
+      ins.forEach((it, i) => {
+        const r = it.raw;
+        const d = Number(r.GPS_Dist_m ?? r.Distance);
+        const rem = String(r.Remark || "");
+        const reasons = [];
+        if (i > 0) reasons.push("Duplicate IN");
+        if (!Number.isNaN(d) && d > maxRadius) reasons.push(`Outside GPS (${d}m)`);
+        if (selfieRequired && !r.Photo_URL) reasons.push("Missing Selfie");
+        if (rem.includes("FACE_PENDING_APPROVAL")) reasons.push("Face Pending Approval");
+        else if (rem.includes("FACE_REJECTED_BY_ADMIN")) reasons.push("Face Rejected");
+        attempts.push({
+          type: "IN",
+          time: it.time,
+          sortMins: it.sortMins,
+          status: i === 0 ? "VALID" : "DUPLICATE",
+          reason: reasons.length ? reasons.join(" • ") : (rem || "Verified"),
+          gps: gpsFmt(it),
+          photoUrl: safeUrl(r.Photo_URL)
+        });
+      });
+      outs.forEach((it, i) => {
+        const r = it.raw;
+        const d = Number(r.GPS_Dist_m ?? r.Distance);
+        const rem = String(r.Remark || "");
+        const isLast = i === outs.length - 1;
+        const reasons = [];
+        if (!isLast) reasons.push("Earlier duplicate OUT");
+        if (!Number.isNaN(d) && d > maxRadius) reasons.push(`Outside GPS (${d}m)`);
+        if (selfieRequired && !r.Photo_URL) reasons.push("Missing Selfie");
+        if (rem.includes("FACE_PENDING_APPROVAL")) reasons.push("Face Pending Approval");
+        else if (rem.includes("FACE_REJECTED_BY_ADMIN")) reasons.push("Face Rejected");
+        attempts.push({
+          type: "OUT",
+          time: it.time,
+          sortMins: it.sortMins,
+          status: isLast ? "VALID" : "DUPLICATE",
+          reason: reasons.length ? reasons.join(" • ") : (rem || "Verified"),
+          gps: gpsFmt(it),
+          photoUrl: safeUrl(r.Photo_URL)
+        });
+      });
+      others.forEach(it => {
+        const r = it.raw;
+        attempts.push({
+          type: it.type,
+          time: it.time,
+          sortMins: it.sortMins,
+          status: "INFO",
+          reason: String(r.Remark || "Logged event"),
+          gps: gpsFmt(it),
+          photoUrl: safeUrl(r.Photo_URL)
+        });
+      });
+      bucket.failedLogs.forEach(fl => attempts.push(fl));
+      attempts.sort((a, b) => a.sortMins - b.sortMins);
+
+      // Summary Flags / Verification column
+      const badgeList = [];
+      let flagCount = 0;
+      let hasMissingSelfie = false;
+      let hasOutsideGps = false;
+      let hasFacePending = false;
+      bucket.rawLogs.forEach(r => {
+        const d = Number(r.GPS_Dist_m ?? r.Distance);
+        if (!Number.isNaN(d) && d > maxRadius) hasOutsideGps = true;
+        if (selfieRequired && !r.Photo_URL) hasMissingSelfie = true;
+        if (String(r.Remark || "").includes("FACE_PENDING_APPROVAL")) hasFacePending = true;
+      });
+      if (hasOutsideGps) { badgeList.push(`<span class="adm-badge-danger">Outside GPS</span>`); flagCount++; }
+      if (hasFacePending) { badgeList.push(`<span class="adm-badge-warn">Face Pending</span>`); flagCount++; }
+      if (hasMissingSelfie) { badgeList.push(`<span class="adm-badge-warn">Missing Selfie</span>`); flagCount++; }
+      if (dupCount > 0) badgeList.push(`<span class="adm-badge-warn">Duplicate (+${dupCount})</span>`);
+      if (bucket.failedLogs.length > 0) badgeList.push(`<span class="adm-badge-danger">Failed (${bucket.failedLogs.length})</span>`);
+      const flagsHtml = badgeList.length ? badgeList.join(" ") : (status === "Absent" ? `<span style="color:#94a3b8;font-size:.74rem;">No Punch</span>` : `<span class="adm-badge-ok">Verified</span>`);
+
+      if (isLate) lateCount++;
+      if (dupCount > 0 || flagCount > 0) flaggedStaffCount++;
+      if (bucket.failedLogs.length > 0) failedStaffCount++;
+
+      const row = {
+        code: bucket.code,
+        name: bucket.name,
+        date: dateStr,
+        status,
+        isLate,
+        inTime: firstValidIn ? firstValidIn.time : "",
+        outTime: lastValidOut ? lastValidOut.time : "",
+        timingHtml,
+        dayHrs,
+        gpsText,
+        flagsHtml,
+        dupCount,
+        flagCount,
+        failedCount: bucket.failedLogs.length,
+        validCount: (firstValidIn ? 1 : 0) + (lastValidOut ? 1 : 0),
+        totalAttempts: attempts.length,
+        attempts
+      };
+      rows.push(row);
+      groupMap.set(row.code, row);
+    });
+
+    rows.sort((a, b) => a.code.localeCompare(b.code));
+    return { rows, groupMap, rawCount, totalFailed, lateCount, flaggedStaffCount, failedStaffCount };
+  }
+
+  function openDayInspectorModal(empCode) {
+    const code = String(empCode || "").toUpperCase();
+    const g = ADMIN_STATE.dayInspectorGroups && ADMIN_STATE.dayInspectorGroups.get(code);
+    const modal = document.getElementById("dayInspectorModal");
+    const title = document.getElementById("diModalTitle");
+    const sub = document.getElementById("diModalSub");
+    const body = document.getElementById("diModalBody");
+    if (!g || !modal || !body) return;
+
+    if (title) title.textContent = `👤 ${g.name} (${g.code})`;
+    if (sub) {
+      sub.textContent = `Date: ${g.date} • Status: ${g.status} • Day Hrs: ${g.dayHrs} • Total Attempts: ${g.totalAttempts} (${g.validCount} Valid, ${g.dupCount} Duplicate, ${g.failedCount} Failed)`;
+    }
+
+    const tagCls = st => (st === "VALID" ? "pill-green" : st === "DUPLICATE" ? "pill-amber" : st === "FAILED" ? "pill-red" : "pill-blue");
+    body.innerHTML = g.attempts.length === 0
+      ? `<p style="font-size:.84rem;color:#64748b;padding:12px 0;">No punch attempts recorded on ${esc(g.date)}.</p>`
+      : `
+        <div class="table-wrap">
+          <table style="min-width:600px;">
+            <thead><tr><th>Type</th><th>Time</th><th>Status</th><th>Reason / Flags</th><th>GPS</th><th>Selfie</th></tr></thead>
+            <tbody>
+              ${g.attempts
+                .map(a => `
+                  <tr>
+                    <td><span class="pill ${a.type === "IN" ? "pill-green" : a.type === "OUT" ? "pill-amber" : "pill-red"}">${esc(a.type)}</span></td>
+                    <td><strong>${esc(a.time)}</strong></td>
+                    <td><span class="pill ${tagCls(a.status)}">${esc(a.status)}</span></td>
+                    <td style="font-size:.76rem;color:${a.status === "FAILED" ? "#b91c1c" : "#334155"};">${esc(a.reason)}</td>
+                    <td style="white-space:nowrap;">${esc(a.gps)}</td>
+                    <td>${a.photoUrl ? `<img src="${esc(a.photoUrl)}" class="avatar" style="width:38px;height:38px;border-radius:8px;cursor:pointer;" alt="${esc(g.name + " " + a.type + " " + a.time)}" title="Click to enlarge">` : "—"}</td>
+                  </tr>
+                `)
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    modal.style.display = "flex";
   }
 
   async function submitAdminBackfillPunch() {

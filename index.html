@@ -446,6 +446,20 @@
     </div>
   </div>
 
+  <div id="dayInspectorModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
+    <div class="modal-box" style="max-width:760px;width:96%;max-height:88vh;overflow-y:auto;">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+        <div>
+          <h3 id="diModalTitle" style="color:var(--navy);margin:0;font-size:1.05rem;">📅 Punch History</h3>
+          <div id="diModalSub" style="font-size:0.78rem;color:#64748b;font-weight:700;margin-top:2px;"></div>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('dayInspectorModal').style.display='none'">✖ Close</button>
+      </div>
+      <div id="diModalBody"></div>
+      <button type="button" class="btn btn-primary btn-block" style="margin-top:12px;" onclick="document.getElementById('dayInspectorModal').style.display='none'">Close</button>
+    </div>
+  </div>
+
   <div id="sysDiagModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
     <div class="modal-box" style="max-width:460px;">
       <h3 style="color:var(--navy);margin-bottom:8px;">🤖 AI Security &amp; System Diagnostics</h3>
@@ -533,7 +547,7 @@
     // Global Keyboard Shortcuts (Escape closes modals/sidebar)
     document.addEventListener("keydown", e => {
       if (e.key === "Escape") {
-        ["successModal", "photoViewerModal", "staffDetailModal", "sysDiagModal"].forEach(id => {
+        ["successModal", "photoViewerModal", "staffDetailModal", "dayInspectorModal", "sysDiagModal"].forEach(id => {
           const m = document.getElementById(id);
           if (m) m.style.display = "none";
         });
