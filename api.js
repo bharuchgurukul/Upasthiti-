@@ -967,18 +967,30 @@
   }
 
   // ------------------------------------------------------------------------
-  // 7B. INDEXEDDB LOCAL PHOTO VAULT (Zero-CORS Storage for Staff & Punch Photos)
+  // 7B. INDEXEDDB LOCAL PHOTO & 128D DESCRIPTOR VAULT (Versioned Auto-Clear)
   // ------------------------------------------------------------------------
   const PHOTO_DB_NAME = "GurukulPhotoVaultV1";
+  const PHOTO_DB_VERSION = 2;
   const PHOTO_STORE_STAFF = "staffPhotos";
   const PHOTO_STORE_PUNCH = "punchPhotos";
+  const FACE_API_CDN_URLS = [
+    "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.js",
+    "https://unpkg.com/@vladmandic/face-api@1.7.14/dist/face-api.js"
+  ];
+  const FACE_MODEL_CDN_URLS = [
+    "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model/",
+    "https://unpkg.com/@vladmandic/face-api@1.7.14/model/"
+  ];
   let _photoDbPromise = null;
+  let _faceApiLoadPromise = null;
+  let _faceModelsReady = false;
+  let _faceModelsSource = "";
 
   function openPhotoVaultDb() {
     if (_photoDbPromise) return _photoDbPromise;
     _photoDbPromise = new Promise((resolve, reject) => {
       if (!global.indexedDB) return reject(new Error("INDEXEDDB_UNAVAILABLE"));
-      const req = global.indexedDB.open(PHOTO_DB_NAME, 1);
+      const req = global.indexedDB.open(PHOTO_DB_NAME, PHOTO_DB_VERSION);
       req.onupgradeneeded = ev => {
         const db = ev.target.result;
         if (!db.objectStoreNames.contains(PHOTO_STORE_STAFF)) db.createObjectStore(PHOTO_STORE_STAFF);
@@ -990,13 +1002,13 @@
     return _photoDbPromise;
   }
 
-  async function idbPut(storeName, key, val) {
-    if (!key || !val) return false;
+  async function idbPutRaw(storeName, key, val) {
+    if (!key || val === undefined || val === null) return false;
     try {
       const db = await openPhotoVaultDb();
       return await new Promise(resolve => {
         const tx = db.transaction(storeName, "readwrite");
-        tx.objectStore(storeName).put(String(val), String(key));
+        tx.objectStore(storeName).put(val, String(key));
         tx.oncomplete = () => resolve(true);
         tx.onerror = () => resolve(false);
       });
@@ -1005,65 +1017,204 @@
     }
   }
 
-  async function idbGet(storeName, key) {
-    if (!key) return "";
+  async function idbGetRaw(storeName, key) {
+    if (!key) return null;
     try {
       const db = await openPhotoVaultDb();
       return await new Promise(resolve => {
         const tx = db.transaction(storeName, "readonly");
         const req = tx.objectStore(storeName).get(String(key));
-        req.onsuccess = () => resolve(req.result ? String(req.result) : "");
-        req.onerror = () => resolve("");
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
       });
     } catch (_) {
-      return "";
+      return null;
     }
   }
 
-  function saveStaffPhotoVault(empCode, dataUrl) {
-    const k = String(empCode || "").toUpperCase().trim();
-    if (!k || !String(dataUrl || "").startsWith("data:image/")) return Promise.resolve(false);
-    return idbPut(PHOTO_STORE_STAFF, k, dataUrl);
+  async function idbDelete(storeName, key) {
+    if (!key) return false;
+    try {
+      const db = await openPhotoVaultDb();
+      return await new Promise(resolve => {
+        const tx = db.transaction(storeName, "readwrite");
+        tx.objectStore(storeName).delete(String(key));
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      });
+    } catch (_) {
+      return false;
+    }
   }
 
-  function getStaffPhotoVault(empCode) {
+  function normalizePhotoVersionToken(url) {
+    const clean = String(url || "").trim();
+    if (!clean) return "";
+    // Extract Google Drive file ID if present so =w480 / cache params stay consistent
+    const dMatch = clean.match(/\/d\/([a-zA-Z0-9_-]{10,})/) || clean.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+    return dMatch ? `DRIVE:${dMatch[1]}` : clean;
+  }
+
+  async function saveStaffPhotoVault(empCode, dataUrl, sourceUrl = "", descriptor = null) {
     const k = String(empCode || "").toUpperCase().trim();
-    return k ? idbGet(PHOTO_STORE_STAFF, k) : Promise.resolve("");
+    if (!k || !String(dataUrl || "").startsWith("data:image/")) return false;
+    const record = {
+      empCode: k,
+      dataUrl: String(dataUrl),
+      sourceUrl: String(sourceUrl || ""),
+      versionToken: normalizePhotoVersionToken(sourceUrl),
+      descriptor: Array.isArray(descriptor) && descriptor.length === 128 ? descriptor : null,
+      updatedAt: Date.now()
+    };
+    return idbPutRaw(PHOTO_STORE_STAFF, k, JSON.stringify(record));
+  }
+
+  async function getStaffPhotoVaultRecord(empCode) {
+    const k = String(empCode || "").toUpperCase().trim();
+    if (!k) return null;
+    const raw = await idbGetRaw(PHOTO_STORE_STAFF, k);
+    if (!raw) return null;
+    const str = String(raw);
+    // Legacy plain dataUrl string (no version metadata) -> wrap with empty version so URL changes auto-refresh
+    if (str.startsWith("data:image/")) {
+      return { empCode: k, dataUrl: str, sourceUrl: "", versionToken: "", descriptor: null, updatedAt: 0 };
+    }
+    try {
+      const obj = JSON.parse(str);
+      if (obj && obj.dataUrl && String(obj.dataUrl).startsWith("data:image/")) {
+        return obj;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function getStaffPhotoVault(empCode) {
+    const rec = await getStaffPhotoVaultRecord(empCode);
+    return rec ? rec.dataUrl : "";
+  }
+
+  function clearStaffPhotoVault(empCode) {
+    const k = String(empCode || "").toUpperCase().trim();
+    return k ? idbDelete(PHOTO_STORE_STAFF, k) : Promise.resolve(false);
   }
 
   function savePunchPhotoVault(punchKey, dataUrl) {
     const k = String(punchKey || "").trim();
     if (!k || !String(dataUrl || "").startsWith("data:image/")) return Promise.resolve(false);
-    return idbPut(PHOTO_STORE_PUNCH, k, dataUrl);
+    return idbPutRaw(PHOTO_STORE_PUNCH, k, String(dataUrl));
   }
 
-  function getPunchPhotoVault(punchKey) {
+  async function getPunchPhotoVault(punchKey) {
     const k = String(punchKey || "").trim();
-    return k ? idbGet(PHOTO_STORE_PUNCH, k) : Promise.resolve("");
+    if (!k) return "";
+    const val = await idbGetRaw(PHOTO_STORE_PUNCH, k);
+    return val ? String(val) : "";
   }
 
-  // Helper: fetch remote image as base64 dataUrl if CORS permits (for caching in vault)
   async function cacheStaffPhotoIfPossible(empCode, url) {
     const k = String(empCode || "").toUpperCase().trim();
     if (!k || !url) return "";
     if (String(url).startsWith("data:image/")) {
-      await saveStaffPhotoVault(k, url);
+      await saveStaffPhotoVault(k, url, url, null);
       return url;
     }
-    const existing = await getStaffPhotoVault(k);
-    if (existing) return existing;
+    const existing = await getStaffPhotoVaultRecord(k);
+    const wantedToken = normalizePhotoVersionToken(url);
+    if (existing && (!wantedToken || existing.versionToken === wantedToken)) {
+      return existing.dataUrl;
+    }
+    if (existing && wantedToken && existing.versionToken !== wantedToken) {
+      await clearStaffPhotoVault(k);
+    }
     return "";
   }
 
-  // Lightweight on-device Selfie-vs-Profile Photo similarity check (canvas crop correlation)
-  // NOTE: This is a basic visual similarity check (NOT hardware retina/iris recognition).
+  // ------------------------------------------------------------------------
+  // 7C. REAL AI FACE MATCHING ENGINE (face-api.js: 68 Landmarks + 128D Vector)
+  // ------------------------------------------------------------------------
+  function loadExternalScript(src, timeoutMs = 12000) {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector(`script[src="${src}"]`);
+      if (existing && global.faceapi) return resolve(true);
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.crossOrigin = "anonymous";
+      const t = setTimeout(() => {
+        s.remove();
+        reject(new Error("FACE_API_SCRIPT_TIMEOUT"));
+      }, timeoutMs);
+      s.onload = () => {
+        clearTimeout(t);
+        resolve(true);
+      };
+      s.onerror = () => {
+        clearTimeout(t);
+        s.remove();
+        reject(new Error("FACE_API_SCRIPT_LOAD_FAILED"));
+      };
+      document.head.appendChild(s);
+    });
+  }
+
+  async function ensureFaceApiReady() {
+    if (_faceModelsReady && global.faceapi) return true;
+    if (_faceApiLoadPromise) return _faceApiLoadPromise;
+
+    _faceApiLoadPromise = (async () => {
+      try {
+        if (!global.faceapi) {
+          let loaded = false;
+          for (const url of FACE_API_CDN_URLS) {
+            try {
+              await loadExternalScript(url, 14000);
+              if (global.faceapi) { loaded = true; break; }
+            } catch (_) {}
+          }
+          if (!loaded || !global.faceapi) {
+            throw new Error("AI_ENGINE_UNAVAILABLE");
+          }
+        }
+
+        const fa = global.faceapi;
+        let modelsOk = false;
+        for (const base of FACE_MODEL_CDN_URLS) {
+          try {
+            await Promise.all([
+              fa.nets.tinyFaceDetector.loadFromUri(base),
+              fa.nets.faceLandmark68Net.loadFromUri(base),
+              fa.nets.faceRecognitionNet.loadFromUri(base)
+            ]);
+            _faceModelsSource = base;
+            modelsOk = true;
+            break;
+          } catch (_) {}
+        }
+        if (!modelsOk) throw new Error("AI_MODELS_LOAD_FAILED");
+        _faceModelsReady = true;
+        return true;
+      } catch (err) {
+        _faceApiLoadPromise = null;
+        throw err;
+      }
+    })();
+
+    return _faceApiLoadPromise;
+  }
+
+  function preloadFaceApiModels() {
+    if (navigator.onLine) {
+      ensureFaceApiReady().catch(() => {});
+    }
+  }
+
   function loadImageForCanvas(src) {
     return new Promise((resolve, reject) => {
       const clean = sanitizeMediaUrl(src);
       if (!clean) return reject(new Error("NO_VALID_URL"));
       const img = new Image();
       if (!clean.startsWith("data:")) img.crossOrigin = "anonymous";
-      const t = setTimeout(() => reject(new Error("IMG_TIMEOUT")), 4500);
+      const t = setTimeout(() => reject(new Error("IMG_TIMEOUT")), 6500);
       img.onload = () => {
         clearTimeout(t);
         resolve(img);
@@ -1076,43 +1227,88 @@
     });
   }
 
-  function extractGrayCropVector(img, size = 32) {
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    // Center 65% crop to focus on face area and reduce background noise
-    const sw = img.width * 0.65;
-    const sh = img.height * 0.65;
-    const sx = (img.width - sw) / 2;
-    const sy = (img.height - sh) / 2;
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, size, size);
-    const data = ctx.getImageData(0, 0, size, size).data;
-    const vec = new Float32Array(size * size);
-    let mean = 0;
-    for (let i = 0; i < size * size; i++) {
-      const p = i * 4;
-      const g = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
-      vec[i] = g;
-      mean += g;
-    }
-    mean /= vec.length;
-    let norm = 0;
-    for (let i = 0; i < vec.length; i++) {
-      vec[i] -= mean;
-      norm += vec[i] * vec[i];
-    }
-    norm = Math.sqrt(norm) || 1;
-    for (let i = 0; i < vec.length; i++) vec[i] /= norm;
-    return vec;
+  function createMirroredCanvasFromImg(img) {
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth || img.width || 320;
+    c.height = img.naturalHeight || img.height || 320;
+    const ctx = c.getContext("2d");
+    ctx.translate(c.width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c;
   }
 
-  async function fetchRemoteStaffPhotoToVault(empCode) {
+  function checkLightLiveness(detection, imgW) {
+    if (!detection || !detection.detection || !detection.landmarks) {
+      return { ok: false, reason: "NO_FACE", message: "No clear face detected. Look directly at the camera in good lighting." };
+    }
+    const box = detection.detection.box;
+    const detScore = Number(detection.detection.score || 0);
+    if (detScore < 0.42) {
+      return { ok: false, reason: "LOW_CONFIDENCE", message: "Face is blurry or too dark. Please improve lighting and retry." };
+    }
+    if (imgW > 0 && box.width < imgW * 0.14) {
+      return { ok: false, reason: "FACE_TOO_FAR", message: "Please move a little closer to the camera." };
+    }
+    // Eye-line tilt & nose centering check (68 landmarks)
+    const leftEye = detection.landmarks.getLeftEye();
+    const rightEye = detection.landmarks.getRightEye();
+    const nose = detection.landmarks.getNose();
+    if (leftEye.length && rightEye.length && nose.length) {
+      const avg = pts => pts.reduce((a, p) => ({ x: a.x + p.x / pts.length, y: a.y + p.y / pts.length }), { x: 0, y: 0 });
+      const le = avg(leftEye);
+      const re = avg(rightEye);
+      const nt = nose[Math.min(3, nose.length - 1)];
+      const dx = re.x - le.x;
+      const dy = re.y - le.y;
+      const angleDeg = Math.abs(Math.atan2(dy, dx) * (180 / Math.PI));
+      if (angleDeg > 25) {
+        return { ok: false, reason: "HEAD_TILTED", message: "Please keep your face straight (avoid tilting your head)." };
+      }
+      const eyeSpan = Math.abs(dx) || 1;
+      const eyeMidX = (le.x + re.x) / 2;
+      const yawOffset = Math.abs(nt.x - eyeMidX) / eyeSpan;
+      if (yawOffset > 0.52) {
+        return { ok: false, reason: "FACE_TURNED", message: "Please look straight at the camera (do not turn sideways)." };
+      }
+    }
+    return { ok: true, reason: "OK", message: "Live face verified." };
+  }
+
+  async function detectSingleFaceDescriptor(inputEl, inputSize = 320, threshold = 0.35) {
+    const fa = global.faceapi;
+    const opts = new fa.TinyFaceDetectorOptions({ inputSize, scoreThreshold: threshold });
+    let det = await fa.detectSingleFace(inputEl, opts).withFaceLandmarks().withFaceDescriptor();
+    if (!det && inputSize < 416) {
+      // Retry once with higher resolution detector for difficult lighting / profile photos
+      const optsHi = new fa.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.28 });
+      det = await fa.detectSingleFace(inputEl, optsHi).withFaceLandmarks().withFaceDescriptor();
+    }
+    return det || null;
+  }
+
+  function euclideanDistance128(a, b) {
+    if (!a || !b || a.length !== 128 || b.length !== 128) return 99;
+    let sum = 0;
+    for (let i = 0; i < 128; i++) {
+      const d = Number(a[i]) - Number(b[i]);
+      sum += d * d;
+    }
+    return Math.sqrt(sum);
+  }
+
+  function distanceToMatchPercent(dist) {
+    if (!Number.isFinite(dist) || dist > 2) return 0;
+    // Intuitive mapping: 0.00 -> 100%, 0.40 -> 72%, 0.58 -> 60%, 0.70 -> 52%, 1.00 -> 31%
+    return Math.max(0, Math.min(100, Math.round((1 - dist * 0.69) * 100)));
+  }
+
+  async function fetchRemoteStaffPhotoToVault(empCode, sourceUrl = "") {
     const k = String(empCode || "").toUpperCase().trim();
     if (!k || !navigator.onLine || !GOOGLE_SCRIPT_URL || GOOGLE_SCRIPT_URL.includes("PASTE_YOUR")) return "";
     try {
       const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 8000);
+      const t = setTimeout(() => controller.abort(), 9000);
       const res = await fetch(`${GOOGLE_SCRIPT_URL}?mode=staffphoto&empId=${encodeURIComponent(k)}&t=${Date.now()}`, {
         method: "GET",
         cache: "no-store",
@@ -1122,7 +1318,7 @@
       if (!res.ok) return "";
       const json = await res.json();
       if (json && json.photoDataUrl && String(json.photoDataUrl).startsWith("data:image/")) {
-        await saveStaffPhotoVault(k, json.photoDataUrl);
+        await saveStaffPhotoVault(k, json.photoDataUrl, sourceUrl || json.photoUrl || "", null);
         return json.photoDataUrl;
       }
       return "";
@@ -1131,42 +1327,153 @@
     }
   }
 
-  async function computeFaceMatchScore(selfieDataUrl, profilePhotoUrl, empCode = "") {
-    let refUrl = "";
-    if (empCode) {
-      const vaultPhoto = await getStaffPhotoVault(empCode);
-      if (vaultPhoto) refUrl = vaultPhoto;
-      else if (profilePhotoUrl) {
-        // Cross-device sync: pull CORS-free base64 directly from Apps Script & cache in local Photo Vault!
-        const remoteB64 = await fetchRemoteStaffPhotoToVault(empCode);
-        if (remoteB64) refUrl = remoteB64;
+  async function computeFaceMatchScore(rawSelfieDataUrl, profilePhotoUrl, empCode = "") {
+    const s = (global.CLOUD && global.CLOUD.settings) || {};
+    const maxDistance = Math.min(0.75, Math.max(0.35, Number(s.FACE_MAX_DISTANCE || 0.58)));
+    const wantedToken = normalizePhotoVersionToken(profilePhotoUrl);
+    const k = String(empCode || "").toUpperCase().trim();
+
+    if (!rawSelfieDataUrl) {
+      return { comparable: false, passed: false, score: null, distance: null, maxDistance, reason: "NO_SELFIE", engine: "face-api-128d" };
+    }
+
+    // 1. Version-aware IndexedDB cache check (auto-clears stale photo & descriptor if Photo_URL changed!)
+    let vaultRec = k ? await getStaffPhotoVaultRecord(k) : null;
+    if (vaultRec && wantedToken && vaultRec.versionToken && vaultRec.versionToken !== wantedToken) {
+      await clearStaffPhotoVault(k);
+      vaultRec = null;
+    }
+
+    // If profile photo exists on cloud and vault is empty (or legacy without version token when URL changed)
+    let refDataUrl = vaultRec ? vaultRec.dataUrl : "";
+    let cachedRefDescriptor = vaultRec && Array.isArray(vaultRec.descriptor) && vaultRec.descriptor.length === 128
+      ? vaultRec.descriptor
+      : null;
+
+    if ((!refDataUrl || (wantedToken && vaultRec && !vaultRec.versionToken)) && profilePhotoUrl && k) {
+      const remoteB64 = await fetchRemoteStaffPhotoToVault(k, profilePhotoUrl);
+      if (remoteB64) {
+        refDataUrl = remoteB64;
+        cachedRefDescriptor = null; // must recompute descriptor for freshly pulled photo!
       }
     }
-    if (!refUrl) refUrl = profilePhotoUrl || "";
-    if (!selfieDataUrl || !refUrl) {
-      return { comparable: false, score: null, reason: "NO_PROFILE_PHOTO" };
+    if (!refDataUrl) refDataUrl = profilePhotoUrl || "";
+
+    if (!refDataUrl) {
+      return {
+        comparable: false,
+        passed: false,
+        score: null,
+        distance: null,
+        maxDistance,
+        reason: "NO_PROFILE_PHOTO",
+        livenessOk: false,
+        livenessMsg: "No registered profile photo found. Ask Admin to upload your photo.",
+        engine: "face-api-128d"
+      };
     }
+
+    // 2. Load real face-api.js models
     try {
-      const [img1, img2] = await Promise.all([
-        loadImageForCanvas(selfieDataUrl),
-        loadImageForCanvas(refUrl)
-      ]);
-      const v1 = extractGrayCropVector(img1, 32);
-      const v2 = extractGrayCropVector(img2, 32);
-      let dot = 0;
-      for (let i = 0; i < v1.length; i++) dot += v1[i] * v2[i];
-      // Also test horizontally mirrored vector (front cameras are mirrored!)
-      let dotMirror = 0;
-      for (let y = 0; y < 32; y++) {
-        for (let x = 0; x < 32; x++) {
-          dotMirror += v1[y * 32 + x] * v2[y * 32 + (31 - x)];
+      await ensureFaceApiReady();
+    } catch (err) {
+      return {
+        comparable: false,
+        passed: false,
+        score: null,
+        distance: null,
+        maxDistance,
+        reason: err.message || "AI_ENGINE_UNAVAILABLE",
+        livenessOk: false,
+        livenessMsg: "AI Face engine could not load (check internet connection).",
+        engine: "face-api-128d"
+      };
+    }
+
+    // 3. Detect live face + Light Liveness Check on RAW (unwatermarked) selfie
+    try {
+      const liveImg = await loadImageForCanvas(rawSelfieDataUrl);
+      const liveDet = await detectSingleFaceDescriptor(liveImg, 320, 0.35);
+      const liveness = checkLightLiveness(liveDet, liveImg.naturalWidth || liveImg.width || 0);
+      if (!liveness.ok) {
+        return {
+          comparable: false,
+          passed: false,
+          score: 0,
+          distance: null,
+          maxDistance,
+          livenessOk: false,
+          livenessMsg: liveness.message,
+          reason: liveness.reason,
+          engine: "face-api-128d"
+        };
+      }
+
+      // 4. Get or compute 128D descriptor for registered reference photo (cached in IndexedDB for speed!)
+      let refDesc = cachedRefDescriptor;
+      if (!refDesc) {
+        const refImg = await loadImageForCanvas(refDataUrl);
+        const refDet = await detectSingleFaceDescriptor(refImg, 320, 0.30);
+        if (!refDet || !refDet.descriptor) {
+          return {
+            comparable: false,
+            passed: false,
+            score: null,
+            distance: null,
+            maxDistance,
+            livenessOk: true,
+            livenessMsg: "Profile photo does not show a clear face. Ask Admin to re-upload a front-facing photo.",
+            reason: "NO_FACE_IN_PROFILE_PHOTO",
+            engine: "face-api-128d"
+          };
+        }
+        refDesc = Array.from(refDet.descriptor);
+        if (k && refDataUrl.startsWith("data:image/")) {
+          saveStaffPhotoVault(k, refDataUrl, profilePhotoUrl || "", refDesc).catch(() => {});
         }
       }
-      const bestCorr = Math.max(dot, dotMirror);
-      const score = Math.max(0, Math.min(100, Math.round(((bestCorr + 0.25) / 1.15) * 100)));
-      return { comparable: true, score, reason: "OK", usedVault: refUrl.startsWith("data:") };
+
+      // 5. Compute real Euclidean distance (also check mirrored selfie if borderline)
+      let dist = euclideanDistance128(liveDet.descriptor, refDesc);
+      if (dist > maxDistance && dist < maxDistance + 0.14) {
+        try {
+          const mirCanvas = createMirroredCanvasFromImg(liveImg);
+          const mirDet = await detectSingleFaceDescriptor(mirCanvas, 320, 0.32);
+          if (mirDet && mirDet.descriptor) {
+            const mirDist = euclideanDistance128(mirDet.descriptor, refDesc);
+            if (mirDist < dist) dist = mirDist;
+          }
+        } catch (_) {}
+      }
+
+      const roundedDist = Number(dist.toFixed(3));
+      const score = distanceToMatchPercent(roundedDist);
+      const passed = roundedDist <= maxDistance;
+
+      return {
+        comparable: true,
+        passed,
+        score,
+        distance: roundedDist,
+        maxDistance,
+        livenessOk: true,
+        livenessMsg: passed ? "AI Face & liveness verified." : `Face mismatch (distance ${roundedDist} > ${maxDistance}).`,
+        reason: passed ? "OK" : "FACE_MISMATCH",
+        usedVault: Boolean(cachedRefDescriptor || refDataUrl.startsWith("data:")),
+        engine: "face-api-128d"
+      };
     } catch (err) {
-      return { comparable: false, score: null, reason: err.message || "CORS_OR_DECODE" };
+      return {
+        comparable: false,
+        passed: false,
+        score: null,
+        distance: null,
+        maxDistance,
+        livenessOk: false,
+        livenessMsg: "Could not verify face photo. Check internet or try again.",
+        reason: err.message || "FACE_MATCH_ERROR",
+        engine: "face-api-128d"
+      };
     }
   }
 
@@ -1387,11 +1694,14 @@
   global.speakOutOfFenceAlert = speakOutOfFenceAlert;
   global.saveStaffPhotoVault = saveStaffPhotoVault;
   global.getStaffPhotoVault = getStaffPhotoVault;
+  global.getStaffPhotoVaultRecord = getStaffPhotoVaultRecord;
+  global.clearStaffPhotoVault = clearStaffPhotoVault;
   global.savePunchPhotoVault = savePunchPhotoVault;
   global.getPunchPhotoVault = getPunchPhotoVault;
   global.saveCloudCache = saveCloudCache;
   global.cacheStaffPhotoIfPossible = cacheStaffPhotoIfPossible;
   global.fetchRemoteStaffPhotoToVault = fetchRemoteStaffPhotoToVault;
+  global.preloadFaceApiModels = preloadFaceApiModels;
   global.isVoiceMuted = isVoiceMuted;
   global.toggleVoiceMute = toggleVoiceMute;
   global.computeFaceMatchScore = computeFaceMatchScore;

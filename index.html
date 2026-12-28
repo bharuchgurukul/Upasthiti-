@@ -710,7 +710,24 @@
       empLoginFails = 0;
       PAGE_HISTORY.length = 0;
 
+      // Optional Server-Side Login Device Lock (controlled by Admin toggle ENABLE_LOGIN_DEVICE_LOCK)
+      const sCfgLogin = (window.CLOUD && window.CLOUD.settings) || {};
       const isAdminRole = String(emp.Role || "").trim().toLowerCase() === "admin";
+      if (!isAdminRole && String(sCfgLogin.ENABLE_LOGIN_DEVICE_LOCK || "OFF").toUpperCase() === "ON" && navigator.onLine && typeof postCloud === "function") {
+        showGlobalLoader("Verifying device lock...");
+        let devCheck = { ok: true };
+        try {
+          const tel = typeof getDeviceTelemetry === "function" ? getDeviceTelemetry() : { deviceId: "" };
+          devCheck = await postCloud({ action: "VERIFY_STAFF_LOGIN", empId: id, pin, deviceId: tel.deviceId }, `LOGIN_${id}_${Date.now()}`, false);
+        } finally {
+          hideGlobalLoader();
+        }
+        if (!devCheck.ok) {
+          if (errEl) errEl.textContent = `🔒 ${devCheck.error || "This account is locked to another device. Contact Admin to reset."}`;
+          return;
+        }
+      }
+
       if (isAdminRole) {
         if (typeof setSessionUser === "function") setSessionUser(emp, "ADMIN");
         else {
@@ -728,6 +745,7 @@
         }
         document.getElementById("security-lock").style.display = "none";
         document.getElementById("app-shell").style.display = "flex";
+        if (typeof preloadFaceApiModels === "function") preloadFaceApiModels();
         initEmployeePortal();
       }
     }
@@ -745,6 +763,7 @@
       else window.CURRENT_ROLE = "KIOSK";
       document.getElementById("security-lock").style.display = "none";
       document.getElementById("app-shell").style.display = "flex";
+      if (typeof preloadFaceApiModels === "function") preloadFaceApiModels();
       initKioskMode();
     }
 

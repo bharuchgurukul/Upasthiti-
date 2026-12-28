@@ -225,7 +225,8 @@
             }, `MOVE_RET_${user.Emp_Code}_${Date.now()}`);
           }
         }
-        updateMoveGuardBanner();
+        if (typeof global.preloadFaceApiModels === "function") global.preloadFaceApiModels();
+    updateMoveGuardBanner();
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
@@ -505,7 +506,8 @@
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden && global.CURRENT_ROLE === "EMPLOYEE") {
           startCampusMovementMonitor();
-          updateMoveGuardBanner();
+          if (typeof global.preloadFaceApiModels === "function") global.preloadFaceApiModels();
+    updateMoveGuardBanner();
         }
       });
     }
@@ -783,6 +785,7 @@
     }
     const wakeBtn = document.getElementById("empWakeLockBtn");
     if (wakeBtn) wakeBtn.addEventListener("click", toggleEmpWakeLock);
+    if (typeof global.preloadFaceApiModels === "function") global.preloadFaceApiModels();
     updateMoveGuardBanner();
 
     // Auto-refresh PUNCH IN button state so it re-enables automatically after 30 minutes
@@ -1006,32 +1009,52 @@
 
     const nowTime = currentTimeStr();
     const stamp = `${user.Emp_Code} • ${today} ${nowTime} • ${fence.distance}m`;
+    // 1. Capture CLEAN RAW image FIRST (NO watermark text!) for real AI 128D face matching
+    const rawSelfieBase64 =
+      cameraOpen && typeof global.captureVideoSelfie === "function"
+        ? global.captureVideoSelfie(video, 480, 0.85, "")
+        : "";
+    // 2. Capture watermarked image for Drive storage & audit display
     const selfieBase64 =
       cameraOpen && typeof global.captureVideoSelfie === "function"
         ? global.captureVideoSelfie(video, 360, 0.72, stamp)
         : "";
 
-    // Strict Face Match Verification against Registered Profile Photo (DEFAULT: STRICT)
+    // Real AI Face Match + Light Liveness Check on RAW (unwatermarked) selfie
     const faceRule = String(s.FACE_MATCH_RULE || "STRICT").toUpperCase();
-    const faceMin = Number(s.FACE_MATCH_MIN || 45);
-    let faceInfo = { comparable: false, score: null };
-    if (selfieBase64 && faceRule !== "OFF" && typeof global.computeFaceMatchScore === "function") {
-      notifyToast("🧑‍💼 Verifying face against registered photo...", "info");
-      faceInfo = await global.computeFaceMatchScore(selfieBase64, user.Photo_URL || "", user.Emp_Code);
-      if (faceRule === "STRICT") {
-        if (!faceInfo.comparable) {
-          if (typeof global.playAlertTone === "function") global.playAlertTone();
-          const msg = user.Photo_URL
-            ? "Could not load registered profile photo for face verification. Check internet and try again."
-            : "No registered profile photo found. Ask Admin to upload your face photo first.";
-          showFenceVoiceWarning(-1, fence.maxRadius, msg);
-          return notifyToast(`❌ ${msg}`, "error");
-        }
-        if (faceInfo.score < faceMin) {
-          if (typeof global.playAlertTone === "function") global.playAlertTone();
-          const fMsg = `Face mismatch detected (${faceInfo.score}%). Only the registered employee can punch for ${user.Emp_Code}.`;
-          showFenceVoiceWarning(-1, fence.maxRadius, fMsg);
-          return notifyToast(`❌ Face match too low (${faceInfo.score}% < ${faceMin}%).`, "error");
+    const maxDist = Math.min(0.75, Math.max(0.35, Number(s.FACE_MAX_DISTANCE || 0.58)));
+    const allowPendingFallback = String(s.FACE_ALLOW_PENDING_FALLBACK || "ON").toUpperCase() !== "OFF";
+    let faceInfo = { comparable: false, passed: false, score: null, distance: null, maxDistance: maxDist };
+    let facePendingApproval = false;
+
+    if (rawSelfieBase64 && faceRule !== "OFF" && typeof global.computeFaceMatchScore === "function") {
+      notifyToast("🤖 AI Face Match & Liveness check...", "info");
+      faceInfo = await global.computeFaceMatchScore(rawSelfieBase64, user.Photo_URL || "", user.Emp_Code);
+      const isPass = Boolean(faceInfo.comparable && faceInfo.passed);
+      if (!isPass) {
+        if (faceRule === "PENDING_APPROVAL") {
+          facePendingApproval = true;
+        } else if (faceRule === "STRICT") {
+          const reasonMsg = !faceInfo.comparable
+            ? (faceInfo.livenessMsg || (user.Photo_URL
+              ? "Could not verify face against profile photo. Check internet and try again."
+              : "No registered profile photo found. Ask Admin to upload your face photo first."))
+            : `AI Face mismatch (score ${faceInfo.score}%, dist ${faceInfo.distance} > ${faceInfo.maxDistance}).`;
+          if (allowPendingFallback && faceInfo.reason !== "NO_FACE" && faceInfo.reason !== "FACE_TOO_FAR") {
+            const sendPending = confirm(
+              `⚠️ ${reasonMsg}\n\nClick OK to save this punch with your live selfie for "Pending Admin Approval", or Cancel to retry in better lighting.`
+            );
+            if (!sendPending) {
+              if (typeof global.playAlertTone === "function") global.playAlertTone();
+              showFenceVoiceWarning(-1, fence.maxRadius, reasonMsg);
+              return notifyToast(`❌ ${reasonMsg}`, "error");
+            }
+            facePendingApproval = true;
+          } else {
+            if (typeof global.playAlertTone === "function") global.playAlertTone();
+            showFenceVoiceWarning(-1, fence.maxRadius, reasonMsg);
+            return notifyToast(`❌ ${reasonMsg}`, "error");
+          }
         }
       }
     }
@@ -1042,7 +1065,12 @@
         : "";
 
     const lateBadgeHtml = renderLateEarlyBadge(nowTime, punchType);
-    const faceNote = faceInfo.comparable ? `FaceMatch:${faceInfo.score}%` : "";
+    const faceMeta = faceInfo.comparable
+      ? `AI:${faceInfo.score}% (d=${faceInfo.distance})`
+      : (faceInfo.reason ? `AI:${faceInfo.reason}` : "");
+    const faceNote = facePendingApproval
+      ? `FACE_PENDING_APPROVAL${faceMeta ? " | " + faceMeta : ""}`
+      : faceMeta;
     const payload = {
       action: "ATTENDANCE_PUNCH",
       empId: user.Emp_Code,
@@ -1056,6 +1084,7 @@
       distance: fence.distance,
       photoBase64: selfieBase64,
       faceMatchScore: faceInfo.comparable ? faceInfo.score : "",
+      faceDistance: faceInfo.distance ?? "",
       remark: faceNote,
       source: "EMPLOYEE_PORTAL"
     };
@@ -1093,16 +1122,19 @@
         global.savePunchPhotoVault(`${today}|${user.Emp_Code}|${punchType}|${payload.time}`, selfieBase64);
       }
 
-      const doneMsg = punchType === "IN"
-        ? `Face verified. Punch in done for ${user.Full_Name}.`
-        : `Face verified. Punch out done for ${user.Full_Name}.`;
+      const doneMsg = facePendingApproval
+        ? `Punch submitted for pending admin approval for ${user.Full_Name}.`
+        : punchType === "IN"
+          ? `Face verified. Punch in done for ${user.Full_Name}.`
+          : `Face verified. Punch out done for ${user.Full_Name}.`;
       if (typeof global.speakEnglish === "function") global.speakEnglish(doneMsg);
 
       notifyPopup(
-        `✅ ${punchType} Verified & Done!`,
+        facePendingApproval ? `⏳ ${punchType} Pending Admin Approval` : `✅ ${punchType} Verified & Done!`,
         `<p><strong>${esc(user.Full_Name)}</strong> (${esc(user.Emp_Code)})</p>
          <p>Time: <strong>${esc(payload.time)}</strong> ${lateBadgeHtml} | Distance: <strong>${esc(fence.distance)}m</strong></p>
-         ${faceInfo.comparable ? `<p style="font-size:0.78rem;color:#15803d;">Face Match Verified: <strong>${faceInfo.score}%</strong></p>` : ""}
+         ${faceInfo.comparable ? `<p style="font-size:0.78rem;color:${facePendingApproval ? "#b45309" : "#15803d"};">AI Face Match: <strong>${faceInfo.score}%</strong> (dist ${faceInfo.distance})</p>` : ""}
+         ${facePendingApproval ? `<p style="font-size:0.76rem;color:#b45309;font-weight:700;">⏳ Saved with live selfie for Admin Face Review.</p>` : ""}
          <p style="font-size:0.75rem;color:${res.offline ? "#b45309" : "#15803d"};">${res.offline ? "📴 Offline mode — queued safely on device." : "☁️ Confirmed & saved to Google Sheet."}</p>`,
         selfieBase64
       );

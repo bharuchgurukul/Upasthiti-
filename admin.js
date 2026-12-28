@@ -1956,14 +1956,27 @@
       .map((item, idx) => ({ item, idx }))
       .filter(({ item }) => parseFloat(item.OT_Hours || 0) > 0 || String(item.OT_Status || "").toUpperCase() === "PENDING")
       .reverse();
+    const faceStatusOf = r => {
+      const rem = String(r.Remark || "").toUpperCase();
+      if (rem.includes("FACE_PENDING_APPROVAL")) return "PENDING";
+      if (rem.includes("FACE_APPROVED_BY_ADMIN")) return "APPROVED";
+      if (rem.includes("FACE_REJECTED_BY_ADMIN")) return "REJECTED";
+      return "";
+    };
+    const allFace = (cloud().attendance || [])
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => Boolean(faceStatusOf(item)))
+      .reverse();
 
     const leaves = filterList(allLeaves, x => x.item.Status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || x.item.Full_Name || ""} ${x.item.Reason || ""}`);
     const missed = filterList(allMissed, x => x.item.Status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || ""} ${x.item.Reason || ""}`);
     const otLogs = filterList(allOt, x => x.item.OT_Status || "PENDING", x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || x.item.Emp_Name || ""}`);
+    const faceLogs = filterList(allFace, x => faceStatusOf(x.item), x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || ""} ${x.item.Remark || ""}`);
 
     const pendLv = allLeaves.filter(x => String(x.item.Status || "PENDING").toUpperCase() === "PENDING").length;
     const pendMp = allMissed.filter(x => String(x.item.Status || "PENDING").toUpperCase() === "PENDING").length;
     const pendOt = allOt.filter(x => String(x.item.OT_Status || "PENDING").toUpperCase() === "PENDING").length;
+    const pendFace = allFace.filter(x => faceStatusOf(x.item) === "PENDING").length;
     const statusPill = st => (st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber");
 
     let contentHtml = "";
@@ -2080,6 +2093,47 @@
           }
         </div>
       `;
+    } else if (layer === "face") {
+      contentHtml = `
+        <div class="card">
+          <div class="card-header"><span>🧑‍💼 AI Face Verification Reviews (${faceLogs.length})</span></div>
+          ${
+            faceLogs.length === 0
+              ? `<p style="color:#64748b;font-size:0.85rem;">No face verification fallback records found in "${esc(tab)}" filter.</p>`
+              : `
+                <div class="table-wrap">
+                  <table>
+                    <thead><tr><th>Date / Time</th><th>Staff</th><th>Type</th><th>Selfie vs Profile</th><th>AI Note</th><th>Status</th><th>Action</th></tr></thead>
+                    <tbody>
+                      ${faceLogs
+                        .map(({ item: r, idx }) => {
+                          const st = faceStatusOf(r) || "PENDING";
+                          const emp = findEmployeeSafe(r.Emp_Code);
+                          const selfieUrl = safeUrl(r.Photo_URL);
+                          const profUrl = emp ? safeUrl(emp.Photo_URL) : "";
+                          return `
+                            <tr>
+                              <td><strong>${esc(r.Date || "-")}</strong><div style="font-size:0.72rem;color:#64748b;">${esc(r.Time || "-")}</div></td>
+                              <td><strong>${esc(r.Emp_Code || "-")}</strong><div style="font-size:0.74rem;">${esc(r.Full_Name || "-")}</div></td>
+                              <td><span class="pill pill-blue">${esc(r.Type || "-")}</span></td>
+                              <td style="white-space:nowrap;">
+                                ${selfieUrl ? `<img src="${esc(selfieUrl)}" alt="Selfie" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:2px solid #f59e0b;cursor:pointer;margin-right:4px;" data-adm-photo="${esc(selfieUrl)}" title="Live Selfie">` : `<span style="font-size:0.7rem;color:#94a3b8;">No selfie</span>`}
+                                ${profUrl ? `<img src="${esc(profUrl)}" alt="Profile" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:2px solid #10b981;cursor:pointer;" data-adm-photo="${esc(profUrl)}" title="Profile Photo">` : `<span style="font-size:0.7rem;color:#94a3b8;">No ref</span>`}
+                              </td>
+                              <td style="font-size:0.72rem;color:#475569;">${esc(r.Remark || "-")}</td>
+                              <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
+                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-face-idx="${idx}" data-status="APPROVED">Approve</button> <button class="btn btn-danger btn-sm" data-face-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                            </tr>
+                          `;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
+      `;
     } else {
       const appLv = allLeaves.filter(x => String(x.item.Status || "").toUpperCase() === "APPROVED").length;
       const rejLv = allLeaves.filter(x => String(x.item.Status || "").toUpperCase() === "REJECTED").length;
@@ -2101,7 +2155,8 @@
         { id: "leaves", label: `📝 Layer 1: Leaves (${pendLv})` },
         { id: "missed", label: `⏱️ Layer 2: Missed Punch (${pendMp})` },
         { id: "ot", label: `⏳ Layer 3: Overtime (${pendOt})` },
-        { id: "insights", label: "📈 Layer 4: Approval Insights" }
+        { id: "face", label: `🧑‍💼 Layer 4: Face Review (${pendFace})` },
+        { id: "insights", label: "📈 Layer 5: Approval Insights" }
       ])}
       <div class="card">
         <div class="adm-tabs">
@@ -2150,6 +2205,17 @@
       if (otBtn) {
         const item = (cloud().attendance || [])[Number(otBtn.getAttribute("data-ot-idx"))];
         if (item) await decideOT(item.Emp_Code, item.Date, otBtn.getAttribute("data-status"), item);
+        return;
+      }
+      const faceBtn = e.target.closest("[data-face-idx]");
+      if (faceBtn) {
+        const item = (cloud().attendance || [])[Number(faceBtn.getAttribute("data-face-idx"))];
+        if (item) await decideFaceApproval(item, faceBtn.getAttribute("data-status"));
+        return;
+      }
+      const photoImg = e.target.closest("[data-adm-photo]");
+      if (photoImg && typeof global.viewPhoto === "function") {
+        global.viewPhoto(photoImg.getAttribute("data-adm-photo"));
       }
     };
 
@@ -2261,6 +2327,35 @@
       renderAdmApprovals();
       renderAdmDashboard();
       notifyToast(`❌ Failed to update OT: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  async function decideFaceApproval(rowObj, status) {
+    if (!rowObj) return;
+    const rowId = String(rowObj.ID || "").trim();
+    const prevRemark = String(rowObj.Remark || "");
+    const replacement = status === "APPROVED" ? "FACE_APPROVED_BY_ADMIN" : "FACE_REJECTED_BY_ADMIN";
+    const nextRemark = prevRemark.includes("FACE_PENDING_APPROVAL")
+      ? prevRemark.replace(/FACE_PENDING_APPROVAL/g, replacement)
+      : (prevRemark ? `${prevRemark} | ${replacement}` : replacement);
+    rowObj.Remark = nextRemark;
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+    renderAdmApprovals();
+    notifyToast(`⏳ Saving face review ${status}...`);
+
+    const res = await safePostCloud(
+      { action: "UPDATE_FACE_APPROVAL", rowId, empId: rowObj.Emp_Code, status },
+      uniqueKey(`FACE_${rowId || rowObj.Emp_Code}_${status}`),
+      false
+    );
+    if (res.ok) {
+      logLocalAudit("FACE_" + status, `${rowObj.Emp_Code} (${rowId || rowObj.Date})`);
+      notifyToast(`✅ Face verification marked as ${status}.`);
+    } else {
+      rowObj.Remark = prevRemark;
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      renderAdmApprovals();
+      notifyToast(`❌ Failed to update face approval: ${res.error || "Unknown error"}`);
     }
   }
 
@@ -2646,17 +2741,22 @@
       photoBase64
     };
 
-    if (photoBase64 && typeof global.saveStaffPhotoVault === "function") {
-      await global.saveStaffPhotoVault(empId, photoBase64);
+    if (photoBase64 && typeof global.clearStaffPhotoVault === "function") {
+      await global.clearStaffPhotoVault(empId);
     }
 
     const res = await safePostCloud(payload, uniqueKey(`SAVE_EMP_${empId}`));
     if (res.ok) {
+      const finalPhotoUrl = res.photoUrl || (existing && existing.Photo_URL) || "";
+      if (photoBase64 && typeof global.saveStaffPhotoVault === "function") {
+        // Save fresh base64 with new Drive URL versionToken & null descriptor so AI recomputes 128D cleanly
+        await global.saveStaffPhotoVault(empId, photoBase64, finalPhotoUrl, null);
+      }
       if (!Array.isArray(cloud().employees)) cloud().employees = [];
       const record = {
         Emp_Code: empId, Full_Name: fullName, Department: department, Mobile: mobile,
         PIN: pin, Role: role, Status: status, PL: payload.pl, CL: payload.cl, SL: payload.sl,
-        Photo_URL: res.photoUrl || (existing && existing.Photo_URL) || ""
+        Photo_URL: finalPhotoUrl
       };
       if (existing) Object.assign(existing, record);
       else cloud().employees.push(record);
@@ -2878,8 +2978,9 @@
             <div><label>📸 Live Selfie Requirement</label><select id="ftSelfie"><option value="ON" ${s.SELFIE_RULE !== "OFF" ? "selected" : ""}>ON (Mandatory)</option><option value="OFF" ${s.SELFIE_RULE === "OFF" ? "selected" : ""}>OFF (Optional)</option></select></div>
             <div><label>📝 Leave Application Portal</label><select id="ftLeave"><option value="ON" ${s.LEAVE_FEATURE !== "OFF" ? "selected" : ""}>ON (Enabled)</option><option value="OFF" ${s.LEAVE_FEATURE === "OFF" ? "selected" : ""}>OFF (Disabled)</option></select></div>
             <div><label>⏱️ Missed Punch Correction</label><select id="ftCorr"><option value="ON" ${s.CORR_FEATURE !== "OFF" ? "selected" : ""}>ON (Enabled)</option><option value="OFF" ${s.CORR_FEATURE === "OFF" ? "selected" : ""}>OFF (Disabled)</option></select></div>
-            <div><label>🧑‍💼 Face Match Check (Profile Photo)</label><select id="ftFaceRule"><option value="STRICT" ${(s.FACE_MATCH_RULE || "STRICT") === "STRICT" ? "selected" : ""}>STRICT (Block Mismatch — Recommended)</option><option value="WARN" ${s.FACE_MATCH_RULE === "WARN" ? "selected" : ""}>WARN (Log Score)</option><option value="OFF" ${s.FACE_MATCH_RULE === "OFF" ? "selected" : ""}>OFF</option></select></div>
-            <div><label>🎯 Min Face Match %</label><input id="ftFaceMin" type="number" min="20" max="95" value="${esc(s.FACE_MATCH_MIN ?? 45)}"></div>
+            <div><label>🤖 AI Face Match Mode</label><select id="ftFaceRule"><option value="STRICT" ${(s.FACE_MATCH_RULE || "STRICT") === "STRICT" ? "selected" : ""}>STRICT (Block / Optional Pending)</option><option value="PENDING_APPROVAL" ${s.FACE_MATCH_RULE === "PENDING_APPROVAL" ? "selected" : ""}>PENDING APPROVAL (Auto-send for Review)</option><option value="WARN" ${s.FACE_MATCH_RULE === "WARN" ? "selected" : ""}>WARN (Log AI Score Only)</option><option value="OFF" ${s.FACE_MATCH_RULE === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>🎯 AI Max Distance (0.55–0.60 best)</label><input id="ftFaceMaxDist" type="number" min="0.40" max="0.72" step="0.01" value="${esc(s.FACE_MAX_DISTANCE ?? 0.58)}"></div>
+            <div><label>⏳ Low-Score Fallback (Pending Approval)</label><select id="ftFaceFallback"><option value="ON" ${s.FACE_ALLOW_PENDING_FALLBACK !== "OFF" ? "selected" : ""}>ON (Never strand real staff)</option><option value="OFF" ${s.FACE_ALLOW_PENDING_FALLBACK === "OFF" ? "selected" : ""}>OFF (Strict block only)</option></select></div>
           </div>
           <button class="btn btn-primary btn-block" id="ftSaveModuleBtn">⚡ Save Module Toggles</button>
         </div>
@@ -2924,7 +3025,8 @@
             <div><label>⚠️ Critical Action PIN Confirm</label><select id="ftCritConfirm"><option value="ON" ${s.REQUIRE_ADMIN_CONFIRM !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.REQUIRE_ADMIN_CONFIRM === "OFF" ? "selected" : ""}>OFF</option></select></div>
             <div><label>⏱️ Rapid Punch Cooldown (Mins)</label><input id="ftCooldown" type="number" min="0" max="30" value="${esc(s.PUNCH_COOLDOWN_MINS ?? 2)}"></div>
             <div><label>⏳ Repeat IN Lock (Mins)</label><input id="ftInCooldown" type="number" min="0" max="180" value="${esc(s.IN_REPEAT_COOLDOWN_MINS ?? 30)}"></div>
-            <div><label>📱 Server Device Lock (1 Phone = 1 Staff)</label><select id="ftDeviceLock"><option value="ON" ${s.ENABLE_SERVER_DEVICE_LOCK !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.ENABLE_SERVER_DEVICE_LOCK === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>📱 Punch Device Lock (1 Phone = 1 Staff)</label><select id="ftDeviceLock"><option value="ON" ${s.ENABLE_SERVER_DEVICE_LOCK !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.ENABLE_SERVER_DEVICE_LOCK === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>🔐 Login Device Lock (Check at Sign-In)</label><select id="ftLoginDevLock"><option value="OFF" ${(s.ENABLE_LOGIN_DEVICE_LOCK || "OFF") !== "ON" ? "selected" : ""}>OFF (Allow multi-device login)</option><option value="ON" ${s.ENABLE_LOGIN_DEVICE_LOCK === "ON" ? "selected" : ""}>ON (1 Phone = 1 Login)</option></select></div>
           </div>
           <button class="btn btn-primary btn-block" id="ftSaveSecBtn">🛡️ Apply SmartGuard Rules</button>
         </div>
@@ -2976,7 +3078,8 @@
         LEAVE_FEATURE: document.getElementById("ftLeave").value,
         CORR_FEATURE: document.getElementById("ftCorr").value,
         FACE_MATCH_RULE: document.getElementById("ftFaceRule") ? document.getElementById("ftFaceRule").value : "STRICT",
-        FACE_MATCH_MIN: Number(document.getElementById("ftFaceMin") ? document.getElementById("ftFaceMin").value : 45)
+        FACE_MAX_DISTANCE: Number(document.getElementById("ftFaceMaxDist") ? document.getElementById("ftFaceMaxDist").value : 0.58),
+        FACE_ALLOW_PENDING_FALLBACK: document.getElementById("ftFaceFallback") ? document.getElementById("ftFaceFallback").value : "ON"
       });
     } else if (mode === "shifts") {
       Object.assign(payload, {
@@ -2993,7 +3096,8 @@
         REQUIRE_ADMIN_CONFIRM: document.getElementById("ftCritConfirm").value,
         PUNCH_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftCooldown").value ?? 2)),
         IN_REPEAT_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftInCooldown") ? document.getElementById("ftInCooldown").value : 30)),
-        ENABLE_SERVER_DEVICE_LOCK: document.getElementById("ftDeviceLock") ? document.getElementById("ftDeviceLock").value : "ON"
+        ENABLE_SERVER_DEVICE_LOCK: document.getElementById("ftDeviceLock") ? document.getElementById("ftDeviceLock").value : "ON",
+        ENABLE_LOGIN_DEVICE_LOCK: document.getElementById("ftLoginDevLock") ? document.getElementById("ftLoginDevLock").value : "OFF"
       });
     }
 

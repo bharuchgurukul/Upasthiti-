@@ -506,27 +506,28 @@
       const today = todayStr();
       const nowTime = currentTimeStr();
       const stamp = `QR • ${emp.Emp_Code} • ${today} ${nowTime} • ${fence.distance}m`;
+      // Capture RAW unwatermarked frame FIRST for real AI 128D face matching
+      const rawSelfieBase64 = typeof global.captureVideoSelfie === "function" ? global.captureVideoSelfie(video, 480, 0.85, "") : "";
       const selfieBase64 = typeof global.captureVideoSelfie === "function" ? global.captureVideoSelfie(video, 320, 0.68, stamp) : "";
 
-      // 3. STRICT Face Match Verification (cross-device base64 sync + fail-closed!)
+      // 3. Real AI Face Match + Liveness (cross-device cache + safe Pending Admin Approval fallback!)
       const sCfg = cloud().settings || {};
       const faceRule = String(sCfg.FACE_MATCH_RULE || "STRICT").toUpperCase();
-      const faceMin = Number(sCfg.FACE_MATCH_MIN || 45);
-      let faceInfo = { comparable: false, score: null };
-      if (selfieBase64 && faceRule !== "OFF" && typeof global.computeFaceMatchScore === "function") {
-        setSt("#2563eb", `🧑‍💼 Verifying face for ${emp.Full_Name}...`);
-        faceInfo = await global.computeFaceMatchScore(selfieBase64, emp.Photo_URL || "", emp.Emp_Code);
-        if (faceRule === "STRICT") {
-          if (!faceInfo.comparable) {
-            setSt("#dc2626", `❌ Cannot verify face for ${emp.Full_Name} (${emp.Photo_URL ? "photo fetch failed" : "no profile photo uploaded"}).`);
-            if (typeof global.speakEnglish === "function") global.speakEnglish(`Cannot verify face for ${emp.Full_Name}. Punch blocked.`);
-            if (typeof global.playAlertTone === "function") global.playAlertTone();
-            KIOSK_STATE.qrCooldownUntil = Date.now() + 2500;
-            return;
-          }
-          if (faceInfo.score < faceMin) {
-            setSt("#dc2626", `❌ Face mismatch for ${emp.Full_Name} (${faceInfo.score}% < ${faceMin}%) — Punch BLOCKED!`);
-            if (typeof global.speakEnglish === "function") global.speakEnglish(`Face mismatch detected for ${emp.Full_Name}. Punch blocked.`);
+      const maxDist = Math.min(0.75, Math.max(0.35, Number(sCfg.FACE_MAX_DISTANCE || 0.58)));
+      const allowFallback = String(sCfg.FACE_ALLOW_PENDING_FALLBACK || "ON").toUpperCase() !== "OFF";
+      let faceInfo = { comparable: false, passed: false, score: null, distance: null, maxDistance: maxDist };
+      let facePendingApproval = false;
+      if (rawSelfieBase64 && faceRule !== "OFF" && typeof global.computeFaceMatchScore === "function") {
+        setSt("#2563eb", `🤖 AI Face check for ${emp.Full_Name}...`);
+        faceInfo = await global.computeFaceMatchScore(rawSelfieBase64, emp.Photo_URL || "", emp.Emp_Code);
+        const isPass = Boolean(faceInfo.comparable && faceInfo.passed);
+        if (!isPass) {
+          if (faceRule === "PENDING_APPROVAL" || (faceRule === "STRICT" && allowFallback && faceInfo.reason !== "NO_FACE" && faceInfo.reason !== "FACE_TOO_FAR")) {
+            facePendingApproval = true;
+          } else if (faceRule === "STRICT") {
+            const msg = faceInfo.livenessMsg || `Face mismatch for ${emp.Full_Name}.`;
+            setSt("#dc2626", `❌ ${msg} — Punch BLOCKED!`);
+            if (typeof global.speakEnglish === "function") global.speakEnglish(msg);
             if (typeof global.playAlertTone === "function") global.playAlertTone();
             KIOSK_STATE.qrCooldownUntil = Date.now() + 2500;
             return;
@@ -534,7 +535,8 @@
         }
       }
 
-      const faceNote = faceInfo.comparable ? `FaceMatch:${faceInfo.score}%` : "";
+      const faceMeta = faceInfo.comparable ? `AI:${faceInfo.score}% (d=${faceInfo.distance})` : (faceInfo.reason ? `AI:${faceInfo.reason}` : "");
+      const faceNote = facePendingApproval ? `FACE_PENDING_APPROVAL | QR | ${faceMeta}` : (faceMeta ? `QR • ${faceMeta}` : "QR Rapid Punch");
       const payload = {
         action: "ATTENDANCE_PUNCH",
         empId: emp.Emp_Code,
@@ -547,7 +549,8 @@
         distance: fence.distance,
         photoBase64: selfieBase64,
         faceMatchScore: faceInfo.comparable ? faceInfo.score : "",
-        remark: faceNote ? `QR • ${faceNote}` : "QR Rapid Punch",
+        faceDistance: faceInfo.distance ?? "",
+        remark: faceNote,
         source: "QR_KIOSK"
       };
 
@@ -575,8 +578,19 @@
       });
       KIOSK_STATE.todayTerminalLogs.unshift({ empId: emp.Emp_Code, name: emp.Full_Name, type: punchType, time: nowTime, ts: Date.now() });
 
-      setSt("#15803d", `✅ ${emp.Full_Name} — ${punchType} VERIFIED & DONE at ${nowTime}!${faceInfo.comparable ? ` (Face: ${faceInfo.score}%)` : ""} Next person ready!`);
-      if (typeof global.speakEnglish === "function") global.speakEnglish(`Face verified. ${punchType} punch done for ${emp.Full_Name}.`);
+      setSt(
+        facePendingApproval ? "#b45309" : "#15803d",
+        facePendingApproval
+          ? `⏳ ${emp.Full_Name} — ${punchType} saved for PENDING ADMIN APPROVAL at ${nowTime}!${faceInfo.comparable ? ` (AI: ${faceInfo.score}%, d=${faceInfo.distance})` : ""}`
+          : `✅ ${emp.Full_Name} — ${punchType} VERIFIED & DONE at ${nowTime}!${faceInfo.comparable ? ` (AI: ${faceInfo.score}%, d=${faceInfo.distance})` : ""} Next person ready!`
+      );
+      if (typeof global.speakEnglish === "function") {
+        global.speakEnglish(
+          facePendingApproval
+            ? `${punchType} punch saved for pending admin approval for ${emp.Full_Name}.`
+            : `Face verified. ${punchType} punch done for ${emp.Full_Name}.`
+        );
+      }
       const mInp = document.getElementById("qrManualCode");
       if (mInp) mInp.value = "";
       KIOSK_STATE.qrCooldownUntil = Date.now() + 1800;
@@ -1152,6 +1166,7 @@
     const track = KIOSK_STATE.camStream ? KIOSK_STATE.camStream.getVideoTracks()[0] : null;
     const cameraLive = Boolean(video && track && track.readyState === "live" && video.videoWidth > 0 && video.readyState >= 2);
 
+    let rawSelfieBase64 = "";
     let selfieBase64 = "";
     if (cameraLive) {
       if (!isVideoFrameClear(video)) {
@@ -1161,6 +1176,11 @@
       if (typeof global.playShutterClick === "function") global.playShutterClick();
       if (typeof global.triggerCameraFlash === "function") global.triggerCameraFlash();
       const stamp = `KIOSK • ${emp.Emp_Code} • ${today} ${currentTimeStr()} • ${fence.distance}m`;
+      // Capture RAW unwatermarked image FIRST for AI face matching
+      rawSelfieBase64 =
+        typeof global.captureVideoSelfie === "function"
+          ? global.captureVideoSelfie(video, 480, 0.85, "")
+          : "";
       selfieBase64 =
         typeof global.captureVideoSelfie === "function"
           ? global.captureVideoSelfie(video, 360, 0.72, stamp)
@@ -1170,31 +1190,45 @@
       return;
     }
 
-    // STRICT Face Match (fail-closed if no reference photo / cannot verify)
+    // Real AI Face Match + Liveness (with safe Pending Admin Approval fallback)
     const faceRule = String(sCfg.FACE_MATCH_RULE || "STRICT").toUpperCase();
-    const faceMin = Number(sCfg.FACE_MATCH_MIN || 45);
-    let faceInfo = { comparable: false, score: null };
-    if (selfieBase64 && faceRule !== "OFF" && typeof global.computeFaceMatchScore === "function") {
-      setMsg("var(--blue)", `🧑‍💼 Verifying face for ${emp.Full_Name}...`);
-      faceInfo = await global.computeFaceMatchScore(selfieBase64, emp.Photo_URL || "", emp.Emp_Code);
-      if (faceRule === "STRICT") {
-        if (!faceInfo.comparable) {
-          setMsg("var(--danger)", `❌ Cannot verify face (${emp.Photo_URL ? "photo fetch failed" : "no profile photo uploaded"}).`);
-          if (typeof global.speakEnglish === "function") global.speakEnglish("Cannot verify face photo. Punch blocked.");
-          if (typeof global.playAlertTone === "function") global.playAlertTone();
-          return;
-        }
-        if (faceInfo.score < faceMin) {
-          setMsg("var(--danger)", `❌ Face match too low (${faceInfo.score}% < ${faceMin}%). Punch BLOCKED.`);
-          if (typeof global.speakEnglish === "function") global.speakEnglish("Face mismatch detected. Punch blocked.");
-          if (typeof global.playAlertTone === "function") global.playAlertTone();
-          return;
+    const maxDist = Math.min(0.75, Math.max(0.35, Number(sCfg.FACE_MAX_DISTANCE || 0.58)));
+    const allowFallback = String(sCfg.FACE_ALLOW_PENDING_FALLBACK || "ON").toUpperCase() !== "OFF";
+    let faceInfo = { comparable: false, passed: false, score: null, distance: null, maxDistance: maxDist };
+    let facePendingApproval = false;
+    if (rawSelfieBase64 && faceRule !== "OFF" && typeof global.computeFaceMatchScore === "function") {
+      setMsg("var(--blue)", `🤖 AI Face check for ${emp.Full_Name}...`);
+      faceInfo = await global.computeFaceMatchScore(rawSelfieBase64, emp.Photo_URL || "", emp.Emp_Code);
+      const isPass = Boolean(faceInfo.comparable && faceInfo.passed);
+      if (!isPass) {
+        if (faceRule === "PENDING_APPROVAL") {
+          facePendingApproval = true;
+        } else if (faceRule === "STRICT") {
+          const msg = !faceInfo.comparable
+            ? (faceInfo.livenessMsg || "Cannot verify face photo.")
+            : `AI Face mismatch (${faceInfo.score}%, dist ${faceInfo.distance} > ${faceInfo.maxDistance}).`;
+          if (allowFallback && faceInfo.reason !== "NO_FACE" && faceInfo.reason !== "FACE_TOO_FAR") {
+            const okPending = confirm(`⚠️ ${msg}\n\nClick OK to save for "Pending Admin Approval" with live selfie, or Cancel to retry.`);
+            if (!okPending) {
+              setMsg("var(--danger)", `❌ ${msg} Punch blocked.`);
+              if (typeof global.speakEnglish === "function") global.speakEnglish(msg);
+              if (typeof global.playAlertTone === "function") global.playAlertTone();
+              return;
+            }
+            facePendingApproval = true;
+          } else {
+            setMsg("var(--danger)", `❌ ${msg} Punch blocked.`);
+            if (typeof global.speakEnglish === "function") global.speakEnglish(msg);
+            if (typeof global.playAlertTone === "function") global.playAlertTone();
+            return;
+          }
         }
       }
     }
 
     const nowTime = currentTimeStr();
-    const faceNote = faceInfo.comparable ? `FaceMatch:${faceInfo.score}%` : "";
+    const faceMeta = faceInfo.comparable ? `AI:${faceInfo.score}% (d=${faceInfo.distance})` : (faceInfo.reason ? `AI:${faceInfo.reason}` : "");
+    const faceNote = facePendingApproval ? `FACE_PENDING_APPROVAL${faceMeta ? " | " + faceMeta : ""}` : faceMeta;
     const payload = {
       action: "ATTENDANCE_PUNCH",
       empId: emp.Emp_Code,
@@ -1207,6 +1241,7 @@
       distance: fence.distance,
       photoBase64: selfieBase64,
       faceMatchScore: faceInfo.comparable ? faceInfo.score : "",
+      faceDistance: faceInfo.distance ?? "",
       remark: faceNote,
       source: "SHARED_KIOSK"
     };
@@ -1245,14 +1280,19 @@
       KIOSK_STATE.todayTerminalLogs.unshift({ empId: emp.Emp_Code, name: emp.Full_Name, type: punchType, time: payload.time, ts: Date.now() });
 
       if (typeof global.speakEnglish === "function") {
-        global.speakEnglish(`Face verified. ${punchType} punch done for ${emp.Full_Name}.`);
+        global.speakEnglish(
+          facePendingApproval
+            ? `${punchType} punch saved for pending admin approval for ${emp.Full_Name}.`
+            : `Face verified. ${punchType} punch done for ${emp.Full_Name}.`
+        );
       }
       if (typeof global.showPopup === "function") {
         global.showPopup(
-          `✅ ${punchType} Verified & Done!`,
+          facePendingApproval ? `⏳ ${punchType} Pending Admin Approval` : `✅ ${punchType} Verified & Done!`,
           `<p><strong>${esc(emp.Full_Name)}</strong> (${esc(emp.Emp_Code)})</p>
            <p>Time: <strong>${esc(payload.time)}</strong> ${renderKioskTimingBadge(payload.time, punchType)} • Distance: <strong>${esc(fence.distance)}m</strong></p>
-           ${faceInfo.comparable ? `<p style="font-size:0.78rem;color:#15803d;">Face Match Verified: <strong>${faceInfo.score}%</strong></p>` : ""}
+           ${faceInfo.comparable ? `<p style="font-size:0.78rem;color:${facePendingApproval ? "#b45309" : "#15803d"};">AI Face Match: <strong>${faceInfo.score}%</strong> (dist ${faceInfo.distance})</p>` : ""}
+           ${facePendingApproval ? `<p style="font-size:0.76rem;color:#b45309;font-weight:700;">⏳ Saved with live selfie for Admin Face Review.</p>` : ""}
            <p style="font-size:0.75rem;color:#15803d;">☁️ Confirmed & saved to Google Sheet.</p>`,
           selfieBase64
         );
