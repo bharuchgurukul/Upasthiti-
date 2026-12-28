@@ -1210,12 +1210,12 @@
         </div>
       </div>
       ${renderLayerBar("dash", [
-        { id: "pulse", label: "⚡ Layer 1: Live Pulse" },
-        { id: "live", label: `🕒 Layer 2: Punch Feed (${todayLogs.length})` },
-        { id: "dept", label: `🏢 Layer 3: Dept & Absentees (${absentEmps.length})` },
-        { id: "calendar", label: "📆 Layer 4: Full Year & Month Calendar" },
-        { id: "backfill", label: "➕ Layer 5: Add / Backfill Record" },
-        { id: "movement", label: `🚶 Layer 6: Exit & Movement Alerts (${mvAlertCount})` }
+        { id: "pulse", label: "⚡ Live Pulse" },
+        { id: "live", label: `🕒 Punch Feed (${todayLogs.length})` },
+        { id: "dept", label: `🏢 Dept & Absentees (${absentEmps.length})` },
+        { id: "calendar", label: "📆 Calendar" },
+        { id: "backfill", label: "➕ Add / Backfill" },
+        { id: "movement", label: `🚶 Exit Alerts (${mvAlertCount})` }
       ])}
       ${isTodayWeekend ? `<div class="adm-sec-banner" style="background:#f1f5f9;border-left:4px solid #64748b;"><span><strong>📅 Today (${esc(today)}) is a Scheduled Weekend.</strong> Staff without punches are not counted as Absent.</span></div>` : ""}
       ${isTodayHoliday ? `<div class="adm-sec-banner" style="background:#f3e8ff;border-left:4px solid #7e22ce;"><span><strong>🎉 Holiday Today:</strong> ${esc(idxData.holidayMap.get(today))}</span></div>` : ""}
@@ -2152,11 +2152,10 @@
 
     box.innerHTML = `
       ${renderLayerBar("approvals", [
-        { id: "leaves", label: `📝 Layer 1: Leaves (${pendLv})` },
-        { id: "missed", label: `⏱️ Layer 2: Missed Punch (${pendMp})` },
-        { id: "ot", label: `⏳ Layer 3: Overtime (${pendOt})` },
-        { id: "face", label: `🧑‍💼 Layer 4: Face Review (${pendFace})` },
-        { id: "insights", label: "📈 Layer 5: Approval Insights" }
+        { id: "leaves", label: `📝 Leaves (${pendLv})` },
+        { id: "missed", label: `⏱️ Missed Punch (${pendMp})` },
+        { id: "ot", label: `⏳ Overtime (${pendOt})` },
+        { id: "face", label: `🧑‍💼 Face Review (${pendFace})` }
       ])}
       <div class="card">
         <div class="adm-tabs">
@@ -2425,8 +2424,11 @@
                           const isWeak = WEAK_PINS.has(String(e.PIN || ""));
                           return `
                             <tr>
-                              <td>${pUrl ? `<img src="${esc(pUrl)}" class="avatar">` : `<div class="avatar">${initial}</div>`}</td>
-                              <td><strong>${esc(e.Emp_Code)}</strong><br><span style="font-size:0.78rem;">${esc(e.Full_Name || "-")}</span></td>
+                              <td>${pUrl ? `<img src="${esc(pUrl)}" class="avatar" style="cursor:pointer;" alt="${esc(e.Full_Name || e.Emp_Code)}" title="Click to view photo">` : `<div class="avatar">${initial}</div>`}</td>
+                              <td>
+                                <a href="javascript:void(0)" data-staff-detail="${esc(e.Emp_Code)}" style="color:var(--navy);font-weight:900;text-decoration:underline;text-decoration-color:rgba(185,28,28,0.35);cursor:pointer;">${esc(e.Emp_Code)}</a><br>
+                                <a href="javascript:void(0)" data-staff-detail="${esc(e.Emp_Code)}" style="font-size:0.8rem;color:#334155;text-decoration:none;cursor:pointer;">${esc(e.Full_Name || "-")}</a>
+                              </td>
                               <td>${esc(e.Department || "-")}<br><span style="font-size:0.72rem;color:#64748b;">${esc(e.Mobile || "-")}</span></td>
                               <td>
                                 <span class="pill pill-blue">${esc(e.Role || "Staff")}</span>
@@ -2480,8 +2482,11 @@
             <div><label>CL Quota</label><input id="stCL" type="number" min="0" value="8"></div>
             <div><label>SL Quota</label><input id="stSL" type="number" min="0" value="6"></div>
           </div>
-          <label>Employee Photo (Max 5MB, PNG/JPEG/WEBP)</label>
-          <input id="stPhoto" type="file" accept="image/png,image/jpeg,image/webp">
+          <label>Employee Photo (Max 5MB, PNG/JPEG/WEBP — click photo to enlarge)</label>
+          <div style="display:flex;align-items:center;gap:12px;margin:6px 0 10px;flex-wrap:wrap;">
+            <img id="stPhotoPreview" src="" alt="Profile Photo Preview" style="display:none;width:72px;height:72px;border-radius:14px;object-fit:cover;border:2px solid #cbd5e1;cursor:pointer;" title="Click to enlarge photo" />
+            <input id="stPhoto" type="file" accept="image/png,image/jpeg,image/webp" style="flex:1;min-width:180px;margin:0;">
+          </div>
           <button class="btn btn-primary btn-block" id="stSaveBtn">💾 Save / Update Staff Member</button>
         </div>
       `;
@@ -2568,7 +2573,7 @@
                 <div style="border:2px solid #0f172a;border-radius:12px;padding:12px;text-align:center;background:#fff;page-break-inside:avoid;">
                   <img src="icons/gurukul-emblem.png" alt="Logo" style="width:36px;height:36px;object-fit:contain;margin:0 auto 4px;display:block;border-radius:8px;">
                   <div style="font-size:0.62rem;font-weight:800;color:#b91c1c;letter-spacing:0.5px;">SHREE SWAMINARAYAN GURUKUL</div>
-                  ${pUrl ? `<img src="${esc(pUrl)}" alt="" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:6px auto 4px;display:block;">` : ""}
+                  ${pUrl ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" data-view-photo="${esc(pUrl)}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:6px auto 4px;display:block;cursor:pointer;" title="Click to enlarge photo">` : ""}
                   <img src="${qrSrc}" alt="QR ${esc(code)}" style="width:130px;height:130px;margin:4px auto;display:block;border:1px solid #e2e8f0;border-radius:8px;padding:4px;" />
                   <div style="font-weight:900;font-size:0.95rem;color:#0f172a;">${esc(e.Full_Name || code)}</div>
                   <div style="font-size:0.78rem;font-weight:800;color:#2563eb;">${esc(code)}</div>
@@ -2583,11 +2588,11 @@
 
     box.innerHTML = `
       ${renderLayerBar("staff", [
-        { id: "directory", label: `👥 Layer 1: Directory (${emps.length})` },
-        { id: "form", label: "➕ Layer 2: Add / Edit Staff" },
-        { id: "quotas", label: "🎟️ Layer 3: Leave Quotas" },
-        { id: "security", label: `🔐 Layer 4: Access & PIN Audit (${weakList.length})` },
-        { id: "qr", label: `📱 Layer 5: QR Badges (${emps.length})` }
+        { id: "directory", label: `👥 Directory (${emps.length})` },
+        { id: "form", label: "➕ Add / Edit Staff" },
+        { id: "quotas", label: "🎟️ Leave Quotas" },
+        { id: "security", label: `🔐 PIN Audit (${weakList.length})` },
+        { id: "qr", label: `📱 QR Badges (${emps.length})` }
       ])}
       ${contentHtml}
     `;
@@ -2598,6 +2603,12 @@
         const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
         ADMIN_STATE.layers[mod] = id;
         renderAdmStaff();
+        return;
+      }
+      const detailLink = ev.target.closest("[data-staff-detail]");
+      if (detailLink) {
+        ev.preventDefault();
+        openStaffDetailModal(detailLink.getAttribute("data-staff-detail"));
         return;
       }
       const editBtn = ev.target.closest("[data-staff-edit]");
@@ -2657,6 +2668,79 @@
     if (clearBtn) clearBtn.addEventListener("click", clearStaffForm);
     const saveBtn = document.getElementById("stSaveBtn");
     if (saveBtn) saveBtn.addEventListener("click", saveStaffMember);
+    const stPhotoInp = document.getElementById("stPhoto");
+    if (stPhotoInp) {
+      stPhotoInp.addEventListener("change", () => {
+        const f = stPhotoInp.files && stPhotoInp.files[0];
+        const prev = document.getElementById("stPhotoPreview");
+        if (f && prev) {
+          const reader = new FileReader();
+          reader.onload = ev => {
+            prev.src = ev.target.result;
+            prev.style.display = "block";
+            prev.setAttribute("data-photo-caption", "Selected New Profile Photo");
+          };
+          reader.readAsDataURL(f);
+        }
+      });
+    }
+  }
+
+  function openStaffDetailModal(code) {
+    const e = findEmployeeSafe(code);
+    const body = document.getElementById("staffDetailBody");
+    const modal = document.getElementById("staffDetailModal");
+    if (!e || !body || !modal) return;
+    const pUrl = safeUrl(e.Photo_URL);
+    const mob = String(e.Mobile || "").replace(/\D/g, "");
+    const today = todayStr();
+    const tLogs = (cloud().attendance || []).filter(r => String(r.Emp_Code || "").toUpperCase() === String(e.Emp_Code || "").toUpperCase() && normDate(r.Date) === today);
+    const inLog = tLogs.find(r => String(r.Type || "").toUpperCase() === "IN");
+    const outLog = tLogs.find(r => String(r.Type || "").toUpperCase() === "OUT");
+    body.innerHTML = `
+      <div style="display:flex;align-items:center;gap:14px;margin-bottom:12px;">
+        ${pUrl
+          ? `<img src="${esc(pUrl)}" class="avatar" style="width:74px;height:74px;cursor:pointer;border:3px solid var(--saffron);" alt="${esc(e.Full_Name || e.Emp_Code)}" title="Click to enlarge photo">`
+          : `<div class="avatar" style="width:74px;height:74px;font-size:1.6rem;">${esc(String(e.Full_Name || "S")[0]).toUpperCase()}</div>`}
+        <div>
+          <div style="font-size:1.05rem;font-weight:900;color:var(--navy);">${esc(e.Full_Name || e.Emp_Code)}</div>
+          <div style="font-size:0.8rem;font-weight:800;color:var(--red);">${esc(e.Emp_Code)} • ${esc(e.Department || "Staff")}</div>
+          <div style="margin-top:4px;"><span class="pill pill-blue">${esc(e.Role || "Staff")}</span> <span class="pill ${String(e.Status || "Active").toLowerCase() === "active" ? "pill-green" : "pill-red"}">${esc(e.Status || "Active")}</span></div>
+        </div>
+      </div>
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px;">
+        <div><strong>Mobile:</strong> ${mob ? `<a href="tel:${mob}" style="color:#0369a1;font-weight:700;">📞 ${esc(mob)}</a> &nbsp; <a href="https://wa.me/91${mob}" target="_blank" rel="noopener noreferrer" style="color:#15803d;font-weight:700;">💬 WhatsApp</a>` : "Not added"}</div>
+        <div><strong>Today (${esc(today)}):</strong> ${inLog ? `IN <strong>${esc(inLog.Time)}</strong>` : "Not IN"} ${outLog ? `→ OUT <strong>${esc(outLog.Time)}</strong>` : ""}</div>
+        <div><strong>Leaves Left:</strong> PL <strong>${esc(e.PL ?? 0)}</strong> • CL <strong>${esc(e.CL ?? 0)}</strong> • SL <strong>${esc(e.SL ?? 0)}</strong></div>
+        <div><strong>Profile Photo:</strong> ${pUrl ? `<a href="${esc(pUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:700;">↗ Open in Google Drive</a>` : "Not uploaded yet"}</div>
+      </div>
+      <div class="row-3">
+        <button class="btn btn-primary btn-sm" id="sdmEditBtn">✏️ Edit</button>
+        <button class="btn btn-outline btn-sm" id="sdmCalBtn">📆 Calendar</button>
+        <button class="btn btn-outline btn-sm" id="sdmSalBtn">💰 Salary</button>
+      </div>
+    `;
+    modal.style.display = "flex";
+    document.getElementById("sdmEditBtn")?.addEventListener("click", () => {
+      modal.style.display = "none";
+      ADMIN_STATE.layers.staff = "form";
+      renderAdmStaff();
+      prefillStaffEdit(e.Emp_Code);
+      if (typeof global.showPage === "function") global.showPage("adm-staff");
+    });
+    document.getElementById("sdmCalBtn")?.addEventListener("click", () => {
+      modal.style.display = "none";
+      ADMIN_STATE.calendar.empCode = String(e.Emp_Code || "").toUpperCase();
+      ADMIN_STATE.layers.dash = "calendar";
+      renderAdmDashboard();
+      if (typeof global.showPage === "function") global.showPage("adm-dash");
+    });
+    document.getElementById("sdmSalBtn")?.addEventListener("click", () => {
+      modal.style.display = "none";
+      ADMIN_STATE.layers.reports = "salary";
+      renderAdmReports();
+      if (typeof global.showPage === "function") global.showPage("adm-reports");
+    });
   }
 
   function clearStaffForm() {
@@ -2666,6 +2750,8 @@
     });
     const stPhoto = document.getElementById("stPhoto");
     if (stPhoto) stPhoto.value = "";
+    const prev = document.getElementById("stPhotoPreview");
+    if (prev) { prev.src = ""; prev.style.display = "none"; }
     if (document.getElementById("stRole")) document.getElementById("stRole").value = "Staff";
     if (document.getElementById("stStatus")) document.getElementById("stStatus").value = "Active";
     if (document.getElementById("stPL")) document.getElementById("stPL").value = 15;
@@ -2686,6 +2772,18 @@
     if (document.getElementById("stPL")) document.getElementById("stPL").value = e.PL ?? 0;
     if (document.getElementById("stCL")) document.getElementById("stCL").value = e.CL ?? 0;
     if (document.getElementById("stSL")) document.getElementById("stSL").value = e.SL ?? 0;
+    const prev = document.getElementById("stPhotoPreview");
+    const pUrl = safeUrl(e.Photo_URL);
+    if (prev) {
+      if (pUrl) {
+        prev.src = pUrl;
+        prev.style.display = "block";
+        prev.setAttribute("data-photo-caption", `${e.Full_Name || e.Emp_Code} (${e.Emp_Code})`);
+      } else {
+        prev.src = "";
+        prev.style.display = "none";
+      }
+    }
     notifyToast(`✏️ Loaded ${e.Full_Name}'s profile.`);
   }
 
@@ -2869,9 +2967,9 @@
 
     box.innerHTML = `
       ${renderLayerBar("broadcast", [
-        { id: "compose", label: "✍️ Layer 1: Compose & Push" },
-        { id: "history", label: `📬 Layer 2: Sent History (${msgs.length})` },
-        { id: "templates", label: "💡 Layer 3: Smart Templates" }
+        { id: "compose", label: "✍️ Compose & Push" },
+        { id: "history", label: `📬 Sent History (${msgs.length})` },
+        { id: "templates", label: "💡 Templates" }
       ])}
       ${contentHtml}
     `;
@@ -3035,9 +3133,9 @@
 
     box.innerHTML = `
       ${renderLayerBar("features", [
-        { id: "toggles", label: "🎛️ Layer 1: Feature Toggles" },
-        { id: "shifts", label: "⏰ Layer 2: Shift & Attendance Rules" },
-        { id: "security", label: "🛡️ Layer 3: SmartGuard Rules" }
+        { id: "toggles", label: "🎛️ Feature Toggles" },
+        { id: "shifts", label: "⏰ Shift Rules" },
+        { id: "security", label: "🛡️ SmartGuard Rules" }
       ])}
       ${contentHtml}
     `;
@@ -3218,9 +3316,8 @@
 
     box.innerHTML = `
       ${renderLayerBar("holidays", [
-        { id: "manage", label: `🎉 Layer 1: Manage (${holidays.length})` },
-        { id: "timeline", label: "🗓️ Layer 2: Yearly Timeline" },
-        { id: "presets", label: "⚡ Layer 3: Annual Presets" }
+        { id: "manage", label: `🎉 Holidays (${holidays.length})` },
+        { id: "presets", label: "⚡ Annual Presets" }
       ])}
       ${contentHtml}
     `;
@@ -3496,11 +3593,11 @@
 
     box.innerHTML = `
       ${renderLayerBar("reports", [
-        { id: "monthly", label: "📊 Layer 1: Payroll Matrix" },
-        { id: "annual", label: "📆 Layer 2: 12-Month Annual Grid" },
-        { id: "punctuality", label: "⏱️ Layer 3: Punctuality Ranking" },
-        { id: "exports", label: "⬇️ Layer 4: Excel Export Center" },
-        { id: "salary", label: "💰 Layer 5: Live Salary Ledger" }
+        { id: "monthly", label: "📊 Payroll Matrix" },
+        { id: "annual", label: "📆 12-Month Grid" },
+        { id: "punctuality", label: "⏱️ Punctuality" },
+        { id: "exports", label: "⬇️ Exports" },
+        { id: "salary", label: "💰 Salary Ledger" }
       ])}
       ${contentHtml}
     `;
@@ -3911,9 +4008,9 @@
 
     box.innerHTML = `
       ${renderLayerBar("settings", [
-        { id: "posture", label: `🛡️ Layer 1: Security Score (${secScore}%)` },
-        { id: "geofence", label: "📍 Layer 2: Campus Geo-Fence" },
-        { id: "audit", label: "🕵️ Layer 3: Audit Trail" }
+        { id: "posture", label: `🛡️ Security Score (${secScore}%)` },
+        { id: "geofence", label: "📍 Campus Geo-Fence" },
+        { id: "audit", label: "🕵️ Audit Trail" }
       ])}
       ${contentHtml}
     `;

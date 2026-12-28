@@ -339,9 +339,12 @@
       return false;
     }
 
-    // Deduplicate concurrent sync requests
+    // Deduplicate concurrent sync requests & throttle rapid background re-syncs (keeps app super snappy!)
     if (_activeSyncPromise) {
       return _activeSyncPromise;
+    }
+    if (!showToast && _lastSyncAt && Date.now() - _lastSyncAt.getTime() < 15000) {
+      return true;
     }
 
     _activeSyncPromise = (async () => {
@@ -1499,13 +1502,24 @@
     if (modalEl) modalEl.style.display = "flex";
   }
 
-  function viewPhoto(url) {
+  function viewPhoto(url, caption = "") {
     const cleanUrl = sanitizeMediaUrl(url);
     if (!cleanUrl) return alert("No valid photo is attached to this record.");
     const img = document.getElementById("pvImg");
+    const capEl = document.getElementById("pvCaption");
+    const linkEl = document.getElementById("pvOpenLink");
     const modal = document.getElementById("photoViewerModal");
     if (img && modal) {
       img.src = cleanUrl;
+      if (capEl) capEl.textContent = String(caption || "");
+      if (linkEl) {
+        if (/^https?:\/\//i.test(cleanUrl)) {
+          linkEl.href = cleanUrl;
+          linkEl.style.display = "inline-flex";
+        } else {
+          linkEl.style.display = "none";
+        }
+      }
       modal.style.display = "flex";
     } else {
       window.open(cleanUrl, "_blank", "noopener,noreferrer");

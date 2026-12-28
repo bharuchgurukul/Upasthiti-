@@ -16,7 +16,7 @@
  * ==========================================================================
  */
 
-const SW_VERSION = "upasthiti-smartguard-v14";
+const SW_VERSION = "upasthiti-smartguard-v16";
 const STATIC_CACHE = `${SW_VERSION}-static`;
 const RUNTIME_CACHE = `${SW_VERSION}-runtime`;
 const MAX_RUNTIME_ENTRIES = 60;

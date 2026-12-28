@@ -426,9 +426,23 @@
   </div>
 
   <div id="photoViewerModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
-    <div class="modal-box" style="text-align:center;max-width:520px;">
-      <img id="pvImg" src="" alt="Preview" style="width:100%;max-height:70vh;object-fit:contain;border-radius:12px;" />
-      <button class="btn btn-outline btn-block" style="margin-top:12px;" onclick="document.getElementById('photoViewerModal').style.display='none'">Close</button>
+    <div class="modal-box" style="text-align:center;max-width:540px;">
+      <div id="pvCaption" style="font-size:0.9rem;font-weight:800;color:var(--navy);margin-bottom:8px;"></div>
+      <img id="pvImg" src="" alt="Preview" style="width:100%;max-height:68vh;object-fit:contain;border-radius:12px;background:#f8fafc;" />
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <a id="pvOpenLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-dark" style="display:none;flex:1;">↗ Open Original / Drive</a>
+        <button class="btn btn-outline" style="flex:1;" onclick="document.getElementById('photoViewerModal').style.display='none'">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="staffDetailModal" class="modal-bg" onclick="if(event.target===this)this.style.display='none'">
+    <div class="modal-box" style="max-width:460px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <h3 style="color:var(--navy);margin:0;font-size:1.05rem;">👤 Staff Profile Details</h3>
+        <button type="button" class="btn btn-outline btn-sm" onclick="document.getElementById('staffDetailModal').style.display='none'">✖</button>
+      </div>
+      <div id="staffDetailBody" style="font-size:0.86rem;line-height:1.6;"></div>
     </div>
   </div>
 
@@ -492,24 +506,49 @@
       if (topClock) topClock.textContent = timeStr;
     }, 1000);
 
-    // Touch Ripple Feedback
+    // Instant Tactile Ripple, Blink/Flash Pulse & Haptic Signal on EVERY Button/Tab Tap!
     document.addEventListener("pointerdown", e => {
-      const btn = e.target.closest("button");
-      if (btn) {
-        btn.classList.add("touch-ripple-active");
-        setTimeout(() => btn.classList.remove("touch-ripple-active"), 180);
-      }
-    });
+      const target = e.target.closest("button, .sb-item, .bn-btn, .adm-tab, .layer-btn, .kiosk-tab, [data-set-layer], [data-app-tab]");
+      if (!target || target.disabled) return;
+      target.classList.remove("tap-flash");
+      void target.offsetWidth; // restart keyframe immediately on repeated taps
+      target.classList.add("tap-flash", "touch-ripple-active");
+      // Material ripple circle expanding from exact tap coordinates
+      const rect = target.getBoundingClientRect();
+      const wave = document.createElement("span");
+      wave.className = "tap-ripple-wave";
+      const size = Math.max(rect.width, rect.height, 44);
+      wave.style.width = wave.style.height = size + "px";
+      wave.style.left = (e.clientX - rect.left - size / 2) + "px";
+      wave.style.top = (e.clientY - rect.top - size / 2) + "px";
+      target.appendChild(wave);
+      setTimeout(() => {
+        target.classList.remove("touch-ripple-active");
+        wave.remove();
+      }, 420);
+      setTimeout(() => target.classList.remove("tap-flash"), 280);
+      try { if (navigator.vibrate) navigator.vibrate(14); } catch (_) {}
+    }, { passive: true });
 
     // Global Keyboard Shortcuts (Escape closes modals/sidebar)
     document.addEventListener("keydown", e => {
       if (e.key === "Escape") {
-        ["successModal", "photoViewerModal", "sysDiagModal"].forEach(id => {
+        ["successModal", "photoViewerModal", "staffDetailModal", "sysDiagModal"].forEach(id => {
           const m = document.getElementById(id);
           if (m) m.style.display = "none";
         });
         toggleSidebar(false);
       }
+    });
+
+    // Universal 1-Tap Photo Preview: ANY avatar/profile/preview image opens cleanly!
+    document.addEventListener("click", e => {
+      const img = e.target.closest("img.avatar, img[data-view-photo], #stPhotoPreview");
+      if (!img) return;
+      const src = img.getAttribute("data-view-photo") || img.getAttribute("src") || "";
+      if (!src || src === window.location.href) return;
+      const cap = img.getAttribute("data-photo-caption") || img.getAttribute("alt") || "Photo Preview";
+      if (typeof window.viewPhoto === "function") window.viewPhoto(src, cap);
     });
 
     // PWA Service Worker & Install Handling
@@ -745,26 +784,38 @@
         }
         document.getElementById("security-lock").style.display = "none";
         document.getElementById("app-shell").style.display = "flex";
-        if (typeof preloadFaceApiModels === "function") preloadFaceApiModels();
         initEmployeePortal();
+        // Lazy-warm AI face models after UI opens so login feels INSTANT!
+        setTimeout(() => {
+          if (typeof preloadFaceApiModels === "function") preloadFaceApiModels();
+        }, 3500);
       }
     }
 
     async function enterSharedKiosk() {
-      showGlobalLoader("Launching Shared Kiosk Terminal...");
-      try {
-        const synced = await syncAllData(false);
-        if (!synced && typeof loadCachedData === "function") loadCachedData();
-      } finally {
-        hideGlobalLoader();
+      // Cache-first INSTANT Kiosk launch (zero blocking spinner when cached!)
+      const hadCache = typeof loadCachedData === "function" ? loadCachedData() : false;
+      if (!hadCache || !(window.CLOUD && Array.isArray(window.CLOUD.employees) && window.CLOUD.employees.length > 0)) {
+        showGlobalLoader("Launching Shared Kiosk Terminal...");
+        try {
+          await syncAllData(false);
+        } finally {
+          hideGlobalLoader();
+        }
+      } else {
+        setTimeout(() => {
+          if (navigator.onLine && typeof syncAllData === "function") syncAllData(false);
+        }, 250);
       }
       PAGE_HISTORY.length = 0;
       if (typeof setSessionUser === "function") setSessionUser(null, "KIOSK");
       else window.CURRENT_ROLE = "KIOSK";
       document.getElementById("security-lock").style.display = "none";
       document.getElementById("app-shell").style.display = "flex";
-      if (typeof preloadFaceApiModels === "function") preloadFaceApiModels();
       initKioskMode();
+      setTimeout(() => {
+        if (typeof preloadFaceApiModels === "function") preloadFaceApiModels();
+      }, 3500);
     }
 
     function openSystemDiagnosticsModal() {

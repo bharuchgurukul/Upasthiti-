@@ -88,6 +88,18 @@
     } catch (_) {}
   }
 
+  function isEmpOnDutyToday(user) {
+    if (!user) return false;
+    const today = todayStr();
+    const code = String(user.Emp_Code || "").toUpperCase();
+    const logs = (cloud().attendance || []).filter(
+      r => String(r.Emp_Code || "").toUpperCase() === code && normDate(r.Date) === today
+    );
+    const hasIn = logs.some(r => String(r.Type || r.Action || "").toUpperCase() === "IN");
+    const hasOut = logs.some(r => String(r.Type || r.Action || "").toUpperCase() === "OUT");
+    return hasIn && !hasOut;
+  }
+
   function updateMoveGuardBanner() {
     const el = document.getElementById("empMoveGuardBar");
     if (!el) return;
@@ -101,6 +113,28 @@
     }
     const maxRadius = Number(s.GPS_RADIUS || 40);
     const alertMins = Math.max(1, Number(s.MOVEMENT_ALERT_MINS || 15));
+    const onDuty = isEmpOnDutyToday(global.CURRENT_USER);
+    if (!onDuty) {
+      // Clear any stale exit state when employee is Off Duty or Day Done
+      if (EMP_STATE.isOutside) {
+        EMP_STATE.isOutside = false;
+        EMP_STATE.exitStartedAt = 0;
+        EMP_STATE.exitTimeStr = "";
+        EMP_STATE.maxExitDist = 0;
+        saveMoveState();
+      }
+      el.style.background = "#f8fafc";
+      el.style.borderColor = "#cbd5e1";
+      el.style.color = "#334155";
+      if (EMP_STATE.liveDist !== null && EMP_STATE.liveDist > 5000) {
+        el.innerHTML = `💡 Guard Standby • Location looks far (<strong>${EMP_STATE.liveDist}m</strong>) — Check VPN / use mobile GPS`;
+      } else if (EMP_STATE.liveDist !== null) {
+        el.innerHTML = `🛡️ Campus Guard: Standby (starts after Punch IN) • Live: <strong>${EMP_STATE.liveDist}m</strong> / ${maxRadius}m`;
+      } else {
+        el.textContent = `🛡️ Campus Guard: Standby (monitoring starts after Punch IN)`;
+      }
+      return;
+    }
     if (EMP_STATE.isOutside && EMP_STATE.exitStartedAt > 0) {
       const minsOut = Math.max(0, Math.round((Date.now() - EMP_STATE.exitStartedAt) / 60000));
       const isHigh = minsOut >= alertMins;
@@ -149,6 +183,17 @@
         const coords = `${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`;
         EMP_STATE.liveDist = dist;
         EMP_STATE.liveAccuracy = acc;
+
+        // Only raise Campus Exit / HIGH ALERT while employee is actually ON DUTY (IN done, OUT not done)!
+        if (!isEmpOnDutyToday(user)) {
+          updateMoveGuardBanner();
+          return;
+        }
+        // Ignore obvious coarse desktop IP / VPN teleport spikes (>10km with poor accuracy)
+        if (dist > 10000 && acc > 80) {
+          updateMoveGuardBanner();
+          return;
+        }
 
         if (dist > maxRadius) {
           EMP_STATE.outsideStreak++;
@@ -846,8 +891,8 @@
       out.textContent = `⚠️ Weak GPS accuracy (±${fence.accuracy}m). Move outdoors for clear signal.`;
     } else {
       out.style.color = "#dc2626";
-      out.textContent = fence.distance >= 0
-        ? `❌ Outside ${fence.maxRadius}m Campus (${fence.distance}m away)`
+      out.innerHTML = fence.distance >= 0
+        ? `❌ Outside ${fence.maxRadius}m Campus (${fence.distance}m away)${fence.distance > 5000 ? `<div style="font-size:0.72rem;color:#b45309;margin-top:3px;">💡 Distance is very large — Turn OFF VPN &amp; test on a mobile phone with GPS ON (or check SCHOOL_LAT/LNG in Admin → Geo-Fence).</div>` : ""}`
         : "⚠️ GPS unavailable or turned off.";
       if (fence.distance >= 0) showFenceVoiceWarning(fence.distance, fence.maxRadius);
     }
@@ -1740,7 +1785,7 @@
           <div style="display:flex;align-items:center;gap:14px;margin-bottom:14px;">
             ${
               pUrl
-                ? `<img src="${esc(pUrl)}" class="avatar" style="width:64px;height:64px;">`
+                ? `<img src="${esc(pUrl)}" class="avatar" style="width:68px;height:68px;cursor:pointer;" alt="${esc(user.Full_Name || "My Profile Photo")}" title="Tap to enlarge photo">`
                 : `<div class="avatar" style="width:64px;height:64px;font-size:1.3rem;">${initial}</div>`
             }
             <div>
