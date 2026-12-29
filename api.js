@@ -1616,7 +1616,39 @@
     return h > 0 ? `${h}h ${r}m` : `${r}m`;
   }
 
-  function getLateEarlyBadgeInfo(timeStr, typeStr) {
+  function computeDutyAndOt(inTimeStr, outTimeStr, settingsOverride) {
+    const s = settingsOverride || (global.CLOUD && global.CLOUD.settings) || {};
+    const shiftStartMins = parseTimeMinsSafe(s.LATE_CUTOFF_TIME || "08:00");
+    const shiftEndMins = parseTimeMinsSafe(s.SHIFT_END_TIME || "17:30");
+    const otMinMins = Math.max(
+      0,
+      Number(s.OT_MIN_EXTRA_MINS !== undefined && s.OT_MIN_EXTRA_MINS !== "" ? s.OT_MIN_EXTRA_MINS : 120)
+    );
+    const shiftDurMins =
+      shiftStartMins !== null && shiftEndMins !== null && shiftEndMins > shiftStartMins
+        ? shiftEndMins - shiftStartMins
+        : 570;
+
+    const inMins = inTimeStr ? parseTimeMinsSafe(inTimeStr) : null;
+    const outMins = outTimeStr ? parseTimeMinsSafe(outTimeStr) : null;
+    const totalStayMins = inMins !== null && outMins !== null && outMins > inMins ? outMins - inMins : 0;
+    const extraPastEnd = outMins !== null && shiftEndMins !== null && outMins > shiftEndMins ? outMins - shiftEndMins : 0;
+    const extraPastShift = totalStayMins > shiftDurMins ? totalStayMins - shiftDurMins : 0;
+    const rawExtraMins = inMins !== null ? Math.min(extraPastEnd, extraPastShift) : extraPastEnd;
+    const otMins = rawExtraMins >= otMinMins ? rawExtraMins : 0;
+    // Keep regular Working Hrs strictly separate from Overtime!
+    const dutyMins = otMins > 0 ? Math.max(0, totalStayMins - otMins) : totalStayMins;
+    return {
+      totalStayMins,
+      dutyMins,
+      otMins,
+      extraPastEnd,
+      otMinMins,
+      isOtQualified: otMins > 0
+    };
+  }
+
+  function getLateEarlyBadgeInfo(timeStr, typeStr, inTimeStrOpt) {
     const t = String(typeStr || "").toUpperCase();
     const s = (global.CLOUD && global.CLOUD.settings) || {};
     const punchMins = parseTimeMinsSafe(timeStr);
@@ -1645,8 +1677,12 @@
         return { status: "EARLY_EXIT", mins: earlyOut, label: `Early Exit -${formatDurationMins(earlyOut)}`, symbol: "🏃" };
       }
       if (punchMins > endMins) {
+        const calc = computeDutyAndOt(inTimeStrOpt || "", timeStr, s);
+        if (calc.isOtQualified) {
+          return { status: "EXTRA_OUT", mins: calc.otMins, label: `Overtime +${formatDurationMins(calc.otMins)} OT`, symbol: "⭐" };
+        }
         const extra = punchMins - endMins;
-        return { status: "EXTRA_OUT", mins: extra, label: `Late Exit +${formatDurationMins(extra)} OT`, symbol: "⭐" };
+        return { status: "LATE_EXIT", mins: extra, label: `Late Exit +${formatDurationMins(extra)}`, symbol: "🕒" };
       }
       return { status: "ONTIME_OUT", mins: 0, label: "On Time Exit", symbol: "✅" };
     }
@@ -1746,6 +1782,7 @@
   global.normalizeTimeHHMM = normalizeTimeHHMM;
   global.parseTimeMinsSafe = parseTimeMinsSafe;
   global.formatDurationMins = formatDurationMins;
+  global.computeDutyAndOt = computeDutyAndOt;
   global.getLateEarlyBadgeInfo = getLateEarlyBadgeInfo;
   global.showPopup = showPopup;
   global.viewPhoto = viewPhoto;

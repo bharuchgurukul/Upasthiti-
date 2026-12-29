@@ -135,13 +135,15 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
-  function renderTimingBadge(timeStr, typeStr) {
+  function renderTimingBadge(timeStr, typeStr, inTimeStrOpt) {
     if (typeof global.getLateEarlyBadgeInfo !== "function") return "";
-    const info = global.getLateEarlyBadgeInfo(timeStr, typeStr);
+    const info = global.getLateEarlyBadgeInfo(timeStr, typeStr, inTimeStrOpt);
     if (!info) return "";
     const cls =
       info.status === "LATE" ? "adm-badge-danger"
       : info.status === "EARLY_EXIT" ? "adm-badge-warn"
+      : info.status === "LATE_EXIT" ? "pill pill-blue"
+      : info.status === "EXTRA_OUT" ? "pill pill-purple"
       : "adm-badge-ok";
     return `<span class="${cls}">${esc(info.symbol)} ${esc(info.label)}</span>`;
   }
@@ -1020,7 +1022,8 @@
                       <th>IN Time</th>
                       <th>OUT Time</th>
                       <th>Timing (Late / Early)</th>
-                      <th>Day Hrs</th>
+                      <th>Work Hrs</th>
+                      <th>OT (2h+)</th>
                       <th>GPS (m)</th>
                       <th>Flags / Verification</th>
                       <th>Action</th>
@@ -1045,6 +1048,7 @@
                             <td><strong>${esc(g.outTime || "—")}</strong></td>
                             <td style="font-size:.74rem;white-space:nowrap;">${g.timingHtml}</td>
                             <td><strong>${esc(g.dayHrs)}</strong></td>
+                            <td style="white-space:nowrap;">${g.otText !== "—" ? `<span class="pill pill-purple">${esc(g.otText)}</span>` : `<span style="color:#94a3b8;">—</span>`}</td>
                             <td style="font-size:.74rem;white-space:nowrap;">${esc(g.gpsText)}</td>
                             <td style="white-space:nowrap;">${g.flagsHtml}</td>
                             <td><button type="button" class="btn btn-outline btn-sm" data-di-view="${esc(g.code)}">View (${g.totalAttempts})</button></td>
@@ -1311,18 +1315,22 @@
     if (layer === "pulse" || layer === "live") {
       const f = ADMIN_STATE.dashFilter;
       const q = f.query.trim().toLowerCase();
-      const filteredLogs = todayLogs.slice().reverse().filter(r => {
-        const emp = findEmployeeSafe(r.Emp_Code);
-        const dept = String(r.Department || (emp && emp.Department) || "");
-        const type = String(r.Type || r.Action || "").toUpperCase();
-        const flags = getPunchFlags(r, todayLogs);
+      // Master-Detail "One Employee, One Row" summary for today!
+      const liveSummary = buildDayInspectorGroups(today, "ALL");
+      ADMIN_STATE.dayInspectorGroups = liveSummary.groupMap;
+      const filteredRows = liveSummary.rows.filter(g => {
+        if (g.status === "Absent" && g.totalAttempts === 0) return false;
+        const emp = findEmployeeSafe(g.code);
+        const dept = String(g.dept || (emp && emp.Department) || "");
         if (f.dept !== "ALL" && dept !== f.dept) return false;
-        if (f.type === "IN" && !type.includes("IN")) return false;
-        if (f.type === "OUT" && !type.includes("OUT")) return false;
-        if (f.alertsOnly && flags.length === 0) return false;
-        if (q && !`${r.Emp_Code || ""} ${r.Full_Name || r.Emp_Name || ""} ${dept}`.toLowerCase().includes(q)) return false;
+        if (f.type === "IN" && !(g.inTime && !g.outTime)) return false;
+        if (f.type === "OUT" && !g.outTime) return false;
+        if (f.type === "LATE" && !g.isLate) return false;
+        if (f.alertsOnly && g.dupCount === 0 && g.flagCount === 0 && g.failedCount === 0) return false;
+        if (q && !`${g.code} ${g.name} ${dept}`.toLowerCase().includes(q)) return false;
         return true;
       });
+      const totalRawShown = filteredRows.reduce((acc, g) => acc + g.validCount + g.dupCount, 0);
 
       const kpiHtml =
         layer === "pulse"
@@ -1343,7 +1351,10 @@
       bodyHtml = `
         ${kpiHtml}
         <div class="card">
-          <div class="card-header"><span>🕒 Today's Live Punch Stream (${esc(today)}) — ${filteredLogs.length} entries</span></div>
+          <div class="card-header">
+            <span>🕒 Today's Daily Attendance (${esc(today)}) — ${filteredRows.length} Staff (${totalRawShown} punches)</span>
+            <span class="pill pill-purple" style="font-size:.69rem;">OT Rule: ${Math.round((Number(getSettings().OT_MIN_EXTRA_MINS ?? 120) / 60) * 10) / 10}h+ Extra Only</span>
+          </div>
           <div class="adm-toolbar">
             <input id="dashSearch" placeholder="🔍 Search Code, Name or Department..." value="${esc(f.query)}">
             <select id="dashDept">
@@ -1351,42 +1362,61 @@
               ${deptOptions.map(d => `<option value="${esc(d)}" ${f.dept === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
             </select>
             <select id="dashType">
-              <option value="ALL" ${f.type === "ALL" ? "selected" : ""}>All Types</option>
-              <option value="IN" ${f.type === "IN" ? "selected" : ""}>IN Only</option>
-              <option value="OUT" ${f.type === "OUT" ? "selected" : ""}>OUT Only</option>
+              <option value="ALL" ${f.type === "ALL" ? "selected" : ""}>All Staff</option>
+              <option value="IN" ${f.type === "IN" ? "selected" : ""}>On Campus (No OUT)</option>
+              <option value="OUT" ${f.type === "OUT" ? "selected" : ""}>Completed (IN + OUT)</option>
+              <option value="LATE" ${f.type === "LATE" ? "selected" : ""}>Late Arrivals Only</option>
             </select>
             <label style="display:flex;align-items:center;gap:6px;font-size:0.8rem;margin:0;cursor:pointer;">
               <input id="dashAlertsOnly" type="checkbox" ${f.alertsOnly ? "checked" : ""} style="width:auto;margin:0;"> Security Flags Only
             </label>
           </div>
           ${
-            filteredLogs.length === 0
-              ? `<p style="color:#64748b;font-size:0.85rem;">No punches match the current filter.</p>`
+            filteredRows.length === 0
+              ? `<p style="color:#64748b;font-size:0.85rem;">No staff attendance records match the current filter.</p>`
               : `
                 <div class="table-wrap">
-                  <table>
-                    <thead><tr><th>Code</th><th>Employee Name</th><th>Department</th><th>Type</th><th>Time</th><th>Timing</th><th>Day Hrs</th><th>GPS Dist.</th><th>Security Flags</th><th>Photo</th></tr></thead>
+                  <table style="min-width:960px;">
+                    <thead>
+                      <tr>
+                        <th>Code</th>
+                        <th>Employee Name</th>
+                        <th>Department</th>
+                        <th>Status</th>
+                        <th>IN Time</th>
+                        <th>OUT Time</th>
+                        <th>Timing (Late / Exit)</th>
+                        <th>Work Hrs</th>
+                        <th>OT (2h+)</th>
+                        <th>GPS (m)</th>
+                        <th>Security Flags</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
                     <tbody>
-                      ${filteredLogs
-                        .map(r => {
-                          const typeStr = String(r.Type || r.Action || "-");
-                          const isIn = typeStr.toUpperCase().includes("IN");
-                          const dist = r.GPS_Dist_m ?? r.Distance;
-                          const photoUrl = safeUrl(r.Photo_URL);
-                          const flags = getPunchFlags(r, todayLogs);
-                          const dayHrs = formatWorkHrsText(getEmpDayWorkMins(todayLogs, r.Emp_Code));
+                      ${filteredRows
+                        .map(g => {
+                          const stClass = g.status === "Late"
+                            ? "pill-red"
+                            : g.status === "Half Day"
+                              ? "pill-amber"
+                              : g.status === "Absent"
+                                ? "pill-red"
+                                : "pill-green";
                           return `
-                            <tr>
-                              <td><a href="javascript:void(0)" data-dash-staff="${esc(r.Emp_Code || "")}" style="color:var(--navy);font-weight:900;text-decoration:underline;text-decoration-color:rgba(185,28,28,0.3);">${esc(r.Emp_Code || "-")}</a></td>
-                              <td><a href="javascript:void(0)" data-dash-staff="${esc(r.Emp_Code || "")}" style="color:#1e293b;text-decoration:none;font-weight:600;">${esc(r.Full_Name || r.Emp_Name || "-")}</a></td>
-                              <td>${esc(r.Department || "-")}</td>
-                              <td><span class="pill ${isIn ? "pill-green" : "pill-amber"}">${esc(typeStr)}</span></td>
-                              <td>${esc(r.Time || "-")}</td>
-                              <td>${renderTimingBadge(r.Time, typeStr) || "-"}</td>
-                              <td><strong>${esc(dayHrs)}</strong></td>
-                              <td>${dist !== undefined && dist !== "" ? esc(dist) + "m" : "OK"}</td>
-                              <td>${flags.length === 0 ? `<span class="adm-badge-ok">Verified</span>` : flags.map(fl => `<span class="${fl.level === "danger" ? "adm-badge-danger" : "adm-badge-warn"}">${esc(fl.label)}</span>`).join(" ")}</td>
-                              <td>${photoUrl ? `<button class="btn btn-outline btn-sm" data-dash-action="photo" data-url="${esc(photoUrl)}" data-cap="${esc((r.Full_Name || r.Emp_Code || "") + " • " + typeStr + " " + (r.Time || ""))}">View</button>` : "-"}</td>
+                            <tr data-di-view="${esc(g.code)}" style="cursor:pointer;" title="Click to inspect IN/OUT selfies & all punch attempts for ${esc(g.name)}">
+                              <td><a href="javascript:void(0)" data-dash-staff="${esc(g.code)}" style="color:var(--navy);font-weight:900;text-decoration:underline;text-decoration-color:rgba(185,28,28,0.3);">${esc(g.code)}</a></td>
+                              <td><a href="javascript:void(0)" data-dash-staff="${esc(g.code)}" style="color:#1e293b;text-decoration:none;font-weight:600;">${esc(g.name)}</a></td>
+                              <td>${esc(g.dept || "-")}</td>
+                              <td><span class="pill ${stClass}">${esc(g.status)}</span></td>
+                              <td><strong>${esc(g.inTime || "—")}</strong></td>
+                              <td><strong>${esc(g.outTime || "—")}</strong></td>
+                              <td style="font-size:.73rem;white-space:nowrap;">${g.timingHtml}</td>
+                              <td><strong>${esc(g.dayHrs)}</strong></td>
+                              <td style="white-space:nowrap;">${g.otText !== "—" ? `<span class="pill pill-purple">${esc(g.otText)}</span>` : `<span style="color:#94a3b8;">—</span>`}</td>
+                              <td style="font-size:.73rem;white-space:nowrap;">${esc(g.gpsText)}</td>
+                              <td style="white-space:nowrap;">${g.flagsHtml}</td>
+                              <td><button type="button" class="btn btn-outline btn-sm" data-di-view="${esc(g.code)}">View (${g.totalAttempts})</button></td>
                             </tr>
                           `;
                         })
@@ -1641,6 +1671,7 @@
       const dashStaffEl = e.target.closest("[data-dash-staff]");
       if (dashStaffEl) {
         e.preventDefault();
+        e.stopPropagation();
         openStaffDetailModal(dashStaffEl.getAttribute("data-dash-staff"));
         return;
       }
@@ -1994,11 +2025,11 @@
       const c = String(rawCode || "").toUpperCase().trim();
       if (!c) return { code: "UNKNOWN", name: "Unknown Staff" };
       const exact = empByCode.get(c);
-      if (exact) return { code: String(exact.Emp_Code).toUpperCase().trim(), name: exact.Full_Name || c };
+      if (exact) return { code: String(exact.Emp_Code).toUpperCase().trim(), name: exact.Full_Name || c, dept: exact.Department || "" };
       const digits = c.replace(/\D/g, "");
       const byNum = digits ? empByDigits.get(digits) : null;
-      if (byNum) return { code: String(byNum.Emp_Code).toUpperCase().trim(), name: byNum.Full_Name || c };
-      return { code: c, name: c };
+      if (byNum) return { code: String(byNum.Emp_Code).toUpperCase().trim(), name: byNum.Full_Name || c, dept: byNum.Department || "" };
+      return { code: c, name: c, dept: "" };
     };
 
     const byEmp = new Map();
@@ -2006,7 +2037,7 @@
       const info = resolveEmp(rawCode);
       if (filterUpper !== "ALL" && info.code !== filterUpper) return null;
       if (!byEmp.has(info.code)) {
-        byEmp.set(info.code, { code: info.code, name: info.name, rawLogs: [], failedLogs: [] });
+        byEmp.set(info.code, { code: info.code, name: info.name, dept: info.dept || "", rawLogs: [], failedLogs: [] });
       }
       return byEmp.get(info.code);
     };
@@ -2106,10 +2137,18 @@
       const dupCount = dupInCount + dupOutCount;
 
       let workMins = 0;
+      let otMins = 0;
       if (firstValidIn && lastValidOut && firstValidIn.sortMins < 9999 && lastValidOut.sortMins < 9999 && lastValidOut.sortMins > firstValidIn.sortMins) {
-        workMins = lastValidOut.sortMins - firstValidIn.sortMins;
+        if (typeof global.computeDutyAndOt === "function") {
+          const calc = global.computeDutyAndOt(firstValidIn.time, lastValidOut.time, s);
+          workMins = calc.dutyMins;
+          otMins = calc.otMins;
+        } else {
+          workMins = lastValidOut.sortMins - firstValidIn.sortMins;
+        }
       }
       const dayHrs = workMins > 0 ? formatWorkHrsText(workMins) : "—";
+      const otText = otMins > 0 ? `+${formatWorkHrsText(otMins)}` : "—";
 
       const isLate = Boolean(firstValidIn && isPunchLate(firstValidIn.time));
       const isHalf = Boolean(firstValidIn && lastValidOut && workMins > 0 && workMins < halfDayHrs * 60);
@@ -2121,14 +2160,14 @@
             ? "Late"
             : "Present";
 
-      // Combined Timing column
+      // Combined Timing column (passes firstValidIn.time so OUT checks 2h+ rule against working hours!)
       const timingParts = [];
       if (firstValidIn) {
         const tb = renderTimingBadge(firstValidIn.time, "IN");
         if (tb) timingParts.push(tb);
       }
       if (lastValidOut) {
-        const tb = renderTimingBadge(lastValidOut.time, "OUT");
+        const tb = renderTimingBadge(lastValidOut.time, "OUT", firstValidIn ? firstValidIn.time : "");
         if (tb) timingParts.push(tb);
       }
       const timingHtml = timingParts.length ? timingParts.join(" <span style='color:#94a3b8;'>|</span> ") : "—";
@@ -2228,6 +2267,7 @@
       const row = {
         code: bucket.code,
         name: bucket.name,
+        dept: bucket.dept || (bucket.rawLogs[0] && bucket.rawLogs[0].Department) || "",
         date: dateStr,
         status,
         isLate,
@@ -2235,6 +2275,8 @@
         outTime: lastValidOut ? lastValidOut.time : "",
         timingHtml,
         dayHrs,
+        otMins,
+        otText,
         gpsText,
         flagsHtml,
         dupCount,
@@ -4089,7 +4131,8 @@
           <div class="card-header"><span>⏰ Shift Timing, Grace & Half-Day Rules</span></div>
           <div class="row-2">
             <div><label>Shift Start / Late Cutoff (HH:MM)</label><input id="ftLateCutoff" type="time" value="${esc(shiftStartVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftStartVal)}</strong></small></div>
-            <div><label>Shift End / OT Starts After (HH:MM)</label><input id="ftShiftEnd" type="time" value="${esc(shiftEndVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftEndVal)}</strong></small></div>
+            <div><label>Shift End (HH:MM)</label><input id="ftShiftEnd" type="time" value="${esc(shiftEndVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftEndVal)}</strong></small></div>
+            <div><label>Min. Extra for OT (Minutes)</label><input id="ftOtMinMins" type="number" min="0" max="360" step="15" value="${esc(s.OT_MIN_EXTRA_MINS ?? 120)}"><small style="color:#64748b;font-size:0.71rem;">120 = 2h+ extra only counts as OT</small></div>
             <div><label>Grace Period (Minutes)</label><input id="ftGrace" type="number" min="0" max="60" value="${esc(s.GRACE_MINS ?? 0)}"></div>
             <div><label>Half-Day Threshold (Hours)</label><input id="ftHalfDay" type="number" min="1" max="8" step="0.5" value="${esc(s.HALF_DAY_HOURS ?? 4)}"></div>
             <div>
@@ -4184,6 +4227,7 @@
       Object.assign(payload, {
         LATE_CUTOFF_TIME: nTime(document.getElementById("ftLateCutoff").value, "08:00"),
         SHIFT_END_TIME: nTime(document.getElementById("ftShiftEnd") ? document.getElementById("ftShiftEnd").value : "", "17:30"),
+        OT_MIN_EXTRA_MINS: Math.max(0, Number(document.getElementById("ftOtMinMins") ? document.getElementById("ftOtMinMins").value : 120)),
         GRACE_MINS: Math.max(0, Number(document.getElementById("ftGrace").value || 0)),
         HALF_DAY_HOURS: Math.max(1, Number(document.getElementById("ftHalfDay").value || 4)),
         WEEKEND_RULE: document.getElementById("ftWeekend").value

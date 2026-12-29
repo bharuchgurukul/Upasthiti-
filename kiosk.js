@@ -809,32 +809,57 @@
 
   function renderFeedTabHtml() {
     const today = todayStr();
-    const todayCloud = (cloud().attendance || []).filter(r => String(r.Date || "").startsWith(today));
-    const combined = todayCloud.slice().reverse();
-    const uniqueStaff = new Set(combined.map(r => String(r.Emp_Code || "").toUpperCase())).size;
+    const todayCloud = (cloud().attendance || []).filter(r => normKioskDate(r.Date) === today);
+    const byEmp = new Map();
+    todayCloud.forEach(r => {
+      const code = normEmpKeyKiosk(r.Emp_Code);
+      if (!code) return;
+      if (!byEmp.has(code)) {
+        const emp = findEmpSafe(code);
+        byEmp.set(code, { code, name: (emp && emp.Full_Name) || r.Full_Name || r.Emp_Name || code, ins: [], outs: [] });
+      }
+      const g = byEmp.get(code);
+      const t = String(r.Type || r.Action || "").trim().toUpperCase();
+      const mins = typeof global.parseTimeMinsSafe === "function" ? global.parseTimeMinsSafe(r.Time) : null;
+      if (t === "IN") g.ins.push({ time: String(r.Time || "—"), mins: mins ?? 9999 });
+      else if (t === "OUT") g.outs.push({ time: String(r.Time || "—"), mins: mins ?? 9999 });
+    });
+    const rows = Array.from(byEmp.values()).map(g => {
+      g.ins.sort((a, b) => a.mins - b.mins);
+      g.outs.sort((a, b) => a.mins - b.mins);
+      const inT = g.ins.length ? g.ins[0].time : "—";
+      const outT = g.outs.length ? g.outs[g.outs.length - 1].time : "—";
+      let workTxt = "—";
+      let otTxt = "—";
+      if (g.ins.length && g.outs.length && typeof global.computeDutyAndOt === "function") {
+        const c = global.computeDutyAndOt(inT, outT, cloud().settings || {});
+        if (c.dutyMins > 0) workTxt = `${Math.floor(c.dutyMins / 60)}h ${c.dutyMins % 60}m`;
+        if (c.otMins > 0) otTxt = `+${Math.floor(c.otMins / 60)}h ${c.otMins % 60}m`;
+      }
+      return { code: g.code, name: g.name, inT, outT, workTxt, otTxt };
+    }).sort((a, b) => a.code.localeCompare(b.code));
 
     return `
       <div class="card">
         <div class="card-header">
-          <span>🕒 Today's Campus Activity (${esc(today)})</span>
+          <span>🕒 Today's Campus Attendance (${esc(today)})</span>
           <button class="btn btn-dark btn-sm" id="kioskSyncNowBtn">🔄 Refresh</button>
         </div>
         <div class="kiosk-stat-grid">
-          <div class="kiosk-stat"><h4>${combined.length}</h4><p>Total Punches Today</p></div>
-          <div class="kiosk-stat"><h4>${uniqueStaff}</h4><p>Staff Checked In</p></div>
-          <div class="kiosk-stat"><h4>${KIOSK_STATE.todayTerminalLogs.length}</h4><p>This Terminal Session</p></div>
+          <div class="kiosk-stat"><h4>${rows.length}</h4><p>Staff Present</p></div>
+          <div class="kiosk-stat"><h4>${todayCloud.length}</h4><p>Raw Punches</p></div>
+          <div class="kiosk-stat"><h4>${KIOSK_STATE.todayTerminalLogs.length}</h4><p>This Session</p></div>
         </div>
         ${
-          combined.length === 0
+          rows.length === 0
             ? `<p style="font-size:0.84rem;color:#64748b;">No punches recorded yet today.</p>`
             : `
               <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
                 <table style="min-width:100%;">
-                  <thead><tr><th>Code</th><th>Staff Name</th><th>Type</th><th>Time</th></tr></thead>
+                  <thead><tr><th>Code</th><th>Staff Name</th><th>IN</th><th>OUT</th><th>Work Hrs</th><th>OT (2h+)</th></tr></thead>
                   <tbody>
-                    ${combined
-                      .slice(0, 30)
-                      .map(r => `<tr><td><strong>${esc(r.Emp_Code || "-")}</strong></td><td>${esc(r.Full_Name || r.Emp_Name || "-")}</td><td><span class="pill ${String(r.Type || "").includes("IN") ? "pill-green" : "pill-amber"}">${esc(r.Type || r.Action || "-")}</span></td><td>${esc(r.Time || "-")}</td></tr>`)
+                    ${rows
+                      .map(r => `<tr><td><strong>${esc(r.code)}</strong></td><td>${esc(r.name)}</td><td><strong>${esc(r.inT)}</strong></td><td><strong>${esc(r.outT)}</strong></td><td>${esc(r.workTxt)}</td><td>${r.otTxt !== "—" ? `<span class="pill pill-purple">${esc(r.otTxt)}</span>` : "—"}</td></tr>`)
                       .join("")}
                   </tbody>
                 </table>

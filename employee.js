@@ -355,17 +355,78 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
-  function renderLateEarlyBadge(timeStr, typeStr) {
+  function renderLateEarlyBadge(timeStr, typeStr, inTimeStrOpt) {
     if (typeof global.getLateEarlyBadgeInfo !== "function") return "";
-    const info = global.getLateEarlyBadgeInfo(timeStr, typeStr);
+    const info = global.getLateEarlyBadgeInfo(timeStr, typeStr, inTimeStrOpt);
     if (!info) return "";
     const cls =
       info.status === "LATE" ? "pill-red"
       : info.status === "EARLY_EXIT" ? "pill-amber"
-      : info.status === "EXTRA_OUT" ? "pill-blue"
-      : info.status === "EARLY" ? "pill-green"
+      : info.status === "LATE_EXIT" ? "pill-blue"
+      : info.status === "EXTRA_OUT" ? "pill-purple"
       : "pill-green";
     return `<span class="pill ${cls}" style="font-size:.66rem;">${esc(info.symbol)} ${esc(info.label)}</span>`;
+  }
+
+  function buildOneRowSummary(dayLogs) {
+    const ins = dayLogs
+      .filter(r => String(r.Type || r.Action || "").trim().toUpperCase() === "IN")
+      .slice()
+      .sort((a, b) => (parseMinutesFromTimeStr(a.Time) ?? 9999) - (parseMinutesFromTimeStr(b.Time) ?? 9999));
+    const outs = dayLogs
+      .filter(r => String(r.Type || r.Action || "").trim().toUpperCase() === "OUT")
+      .slice()
+      .sort((a, b) => (parseMinutesFromTimeStr(a.Time) ?? 9999) - (parseMinutesFromTimeStr(b.Time) ?? 9999));
+    const firstIn = ins[0] || null;
+    const lastOut = outs.length ? outs[outs.length - 1] : null;
+    let dutyMins = 0;
+    let otMins = 0;
+    if (firstIn && lastOut && typeof global.computeDutyAndOt === "function") {
+      const c = global.computeDutyAndOt(firstIn.Time, lastOut.Time, getSettings());
+      dutyMins = c.dutyMins;
+      otMins = c.otMins;
+    } else if (firstIn && lastOut) {
+      const m1 = parseMinutesFromTimeStr(firstIn.Time);
+      const m2 = parseMinutesFromTimeStr(lastOut.Time);
+      if (m1 !== null && m2 !== null && m2 > m1) dutyMins = m2 - m1;
+    }
+    const fmt = m => (m > 0 ? `${Math.floor(m / 60)}h ${m % 60}m` : "—");
+    const timingParts = [];
+    if (firstIn) {
+      const b1 = renderLateEarlyBadge(firstIn.Time, "IN");
+      if (b1) timingParts.push(b1);
+    }
+    if (lastOut) {
+      const b2 = renderLateEarlyBadge(lastOut.Time, "OUT", firstIn ? firstIn.Time : "");
+      if (b2) timingParts.push(b2);
+    }
+    const gFmt = r => {
+      const d = r ? (r.GPS_Dist_m ?? r.Distance) : "";
+      return d !== undefined && d !== "" ? `${d}m` : "OK";
+    };
+    const gpsParts = [];
+    if (firstIn) gpsParts.push(`IN: ${gFmt(firstIn)}`);
+    if (lastOut) gpsParts.push(`OUT: ${gFmt(lastOut)}`);
+    const photoBtns = [];
+    if (firstIn && safeUrl(firstIn.Photo_URL)) photoBtns.push(`<button class="btn btn-outline btn-sm" data-emp-photo="${esc(safeUrl(firstIn.Photo_URL))}">IN</button>`);
+    if (lastOut && safeUrl(lastOut.Photo_URL)) photoBtns.push(`<button class="btn btn-outline btn-sm" data-emp-photo="${esc(safeUrl(lastOut.Photo_URL))}">OUT</button>`);
+    const syncTag = dayLogs.some(r => r._syncState === "syncing")
+      ? `<span class="pill pill-blue" style="font-size:.64rem;">⏳ Syncing</span>`
+      : dayLogs.some(r => r._syncState === "offline")
+        ? `<span class="pill pill-amber" style="font-size:.64rem;">📴 Queued</span>`
+        : dayLogs.some(r => r._syncState === "error")
+          ? `<span class="pill pill-red" style="font-size:.64rem;">⚠️ Failed</span>`
+          : "";
+    return {
+      firstIn, lastOut, dutyMins, otMins,
+      dutyText: fmt(dutyMins),
+      otText: otMins > 0 ? `+${fmt(otMins)}` : "—",
+      timingHtml: timingParts.length ? timingParts.join(" ") : "—",
+      gpsText: gpsParts.length ? gpsParts.join(" | ") : "—",
+      photosHtml: photoBtns.length ? photoBtns.join(" ") : "—",
+      syncTag,
+      dupCount: Math.max(0, ins.length - 1) + Math.max(0, outs.length - 1)
+    };
   }
 
   function parseMinutesFromTimeStr(timeStr) {
@@ -682,13 +743,11 @@
     })();
     const shiftStart = typeof global.normalizeTimeHHMM === "function" ? global.normalizeTimeHHMM(s.LATE_CUTOFF_TIME, "08:00") : (s.LATE_CUTOFF_TIME || "08:00");
     const shiftEnd = typeof global.normalizeTimeHHMM === "function" ? global.normalizeTimeHHMM(s.SHIFT_END_TIME, "17:30") : (s.SHIFT_END_TIME || "17:30");
-    const outExtraMins = (() => {
-      if (!outLog) return 0;
-      const om = parseMinutesFromTimeStr(outLog.Time);
-      const em = parseMinutesFromTimeStr(shiftEnd);
-      return om !== null && em !== null && om > em ? om - em : 0;
-    })();
-    const extraText = outExtraMins > 0 ? ` • Extra OT: ${Math.floor(outExtraMins / 60)}h ${outExtraMins % 60}m` : "";
+    const outCalc = (inLog && outLog && typeof global.computeDutyAndOt === "function")
+      ? global.computeDutyAndOt(inLog.Time, outLog.Time, s)
+      : { dutyMins: workMins, otMins: 0 };
+    const dutyWorkText = outCalc.dutyMins > 0 ? `${Math.floor(outCalc.dutyMins / 60)}h ${outCalc.dutyMins % 60}m` : workText;
+    const extraText = outCalc.otMins > 0 ? ` • OT: +${Math.floor(outCalc.otMins / 60)}h ${outCalc.otMins % 60}m` : "";
     const statusText = hasOut
       ? `Completed (IN ${inLog ? inLog.Time : "-"} → OUT ${outLog.Time})`
       : hasIn
@@ -751,45 +810,33 @@
 
         <div class="card">
           <div class="card-header">
-            <span>🕒 Today's Activity Logs (${myTodayLogs.length})</span>
-            <span class="pill pill-blue">Total: ${workText}</span>
+            <span>🕒 Today's Attendance Summary</span>
+            <span class="pill pill-blue">Work: ${dutyWorkText}${extraText}</span>
           </div>
           ${
             myTodayLogs.length === 0
               ? `<p style="color:#64748b;font-size:0.85rem;padding:12px 0;">No attendance records logged today.</p>`
-              : `
-                <div class="table-wrap">
-                  <table style="min-width:100%;">
-                    <thead><tr><th>Type</th><th>Time</th><th>Timing</th><th>GPS / Sync</th><th>Photo</th></tr></thead>
-                    <tbody>
-                      ${myTodayLogs
-                        .slice()
-                        .reverse()
-                        .map(r => {
-                          const pUrl = safeUrl(r.Photo_URL);
-                          const dist = r.GPS_Dist_m ?? r.Distance;
-                          const syncTag = r._syncState === "syncing"
-                            ? `<span class="pill pill-blue" style="font-size:.64rem;">⏳ Syncing</span>`
-                            : r._syncState === "offline"
-                              ? `<span class="pill pill-amber" style="font-size:.64rem;">📴 Queued</span>`
-                              : r._syncState === "error"
-                                ? `<span class="pill pill-red" style="font-size:.64rem;">⚠️ Failed</span>`
-                                : "";
-                          return `
-                            <tr>
-                              <td><span class="pill ${String(r.Type || "").toUpperCase().includes("IN") ? "pill-green" : "pill-amber"}">${esc(r.Type || r.Action || "-")}</span></td>
-                              <td><strong>${esc(r.Time || "-")}</strong></td>
-                              <td>${renderLateEarlyBadge(r.Time, r.Type || r.Action) || "-"}</td>
-                              <td>${dist !== undefined && dist !== "" ? esc(dist) + "m" : "OK"} ${syncTag}</td>
-                              <td>${pUrl ? `<button class="btn btn-outline btn-sm" data-emp-photo="${esc(pUrl)}">View</button>` : "-"}</td>
-                            </tr>
-                          `;
-                        })
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-              `
+              : (() => {
+                  const row = buildOneRowSummary(myTodayLogs);
+                  return `
+                    <div class="table-wrap">
+                      <table style="min-width:620px;">
+                        <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
+                        <tbody>
+                          <tr>
+                            <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
+                            <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
+                            <td style="white-space:nowrap;">${row.timingHtml} ${row.syncTag}</td>
+                            <td><strong>${esc(row.dutyText)}</strong></td>
+                            <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
+                            <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
+                            <td style="white-space:nowrap;">${row.photosHtml}</td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  `;
+                })()
           }
         </div>
       </div>
@@ -1308,25 +1355,32 @@
       if (EMP_STATE.calSelectedDate) {
         const ds = EMP_STATE.calSelectedDate;
         const st = getDayStatusForUser(ds, maps);
+        const row = buildOneRowSummary(st.logs);
         dayDetailHtml = `
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
             <strong>📅 ${esc(ds)} — ${esc(st.label)}</strong>
-            ${st.workMins > 0 ? `<span class="pill pill-blue">Duration: ${Math.floor(st.workMins / 60)}h ${st.workMins % 60}m</span>` : ""}
+            <div style="display:flex;gap:6px;">
+              ${row.dutyMins > 0 ? `<span class="pill pill-blue">Work: ${esc(row.dutyText)}</span>` : ""}
+              ${row.otMins > 0 ? `<span class="pill pill-purple">OT: ${esc(row.otText)}</span>` : ""}
+            </div>
           </div>
           ${
             st.logs.length === 0
               ? `<p style="font-size:.82rem;color:#64748b;margin:0;">No punches recorded on ${esc(ds)}.</p>`
               : `
                 <div class="table-wrap">
-                  <table style="min-width:100%;">
-                    <thead><tr><th>Type</th><th>Time</th><th>Timing</th><th>GPS Dist.</th><th>Photo</th></tr></thead>
+                  <table style="min-width:600px;">
+                    <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
                     <tbody>
-                      ${st.logs
-                        .map(r => {
-                          const pUrl = safeUrl(r.Photo_URL);
-                          return `<tr><td><span class="pill ${String(r.Type || "").includes("IN") ? "pill-green" : "pill-amber"}">${esc(r.Type || r.Action || "-")}</span></td><td>${esc(r.Time || "-")}</td><td>${renderLateEarlyBadge(r.Time, r.Type || r.Action) || "-"}</td><td>${esc(r.GPS_Dist_m ?? r.Distance ?? "OK")}</td><td>${pUrl ? `<button class="btn btn-outline btn-sm" data-emp-photo="${esc(pUrl)}">View</button>` : "-"}</td></tr>`;
-                        })
-                        .join("")}
+                      <tr>
+                        <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
+                        <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
+                        <td style="white-space:nowrap;">${row.timingHtml}</td>
+                        <td><strong>${esc(row.dutyText)}</strong></td>
+                        <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
+                        <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
+                        <td style="white-space:nowrap;">${row.photosHtml}</td>
+                      </tr>
                     </tbody>
                   </table>
                 </div>
