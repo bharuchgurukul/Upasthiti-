@@ -79,6 +79,21 @@
     return new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true });
   }
 
+  function getKioskRadiusMeters(s) {
+    const cfg = s || cloud().settings || {};
+    const qr = Number(cfg.QR_GPS_RADIUS || 0);
+    const main = Number(cfg.GPS_RADIUS || 0);
+    if (qr > 0) return qr === 40 && main > 40 ? main : qr;
+    return main > 0 ? main : 50;
+  }
+
+  function normEmpKeyKiosk(val) {
+    const raw = String(val || "").trim().toUpperCase();
+    if (!raw) return "";
+    if (/^\d+$/.test(raw)) return `EMP${raw}`;
+    return raw;
+  }
+
   function findEmpSafe(code) {
     if (typeof global.findEmployee === "function") return global.findEmployee(code);
     const key = String(code || "").trim().toUpperCase();
@@ -177,6 +192,9 @@
     if (typeof global.showPage === "function") global.showPage("kiosk");
     startKioskClock();
     startKioskCamera();
+    if (navigator.onLine && typeof global.syncAllData === "function") {
+      try { global.syncAllData(false); } catch (_) {}
+    }
   }
 
   function renderKioskAll() {
@@ -235,10 +253,11 @@
       ? `🟢 Terminal Live${qCount > 0 ? ` • ${qCount} Queued` : ""}`
       : `📴 Offline Mode${qCount > 0 ? ` • ${qCount} Queued` : ""}`;
 
+    const qrRadius = getKioskRadiusMeters();
     const navHtml = `
       <div class="kiosk-nav">
         <button class="kiosk-nav-btn ${tab === "punch" ? "active" : ""}" data-kiosk-tab="punch">⚡ PIN Punch</button>
-        <button class="kiosk-nav-btn ${tab === "qr" ? "active" : ""}" data-kiosk-tab="qr">📷 QR + Face (40m)</button>
+        <button class="kiosk-nav-btn ${tab === "qr" ? "active" : ""}" data-kiosk-tab="qr">📷 QR + Face (${qrRadius}m)</button>
         <button class="kiosk-nav-btn ${tab === "self" ? "active" : ""}" data-kiosk-tab="self">👤 My Status</button>
         <button class="kiosk-nav-btn ${tab === "feed" ? "active" : ""}" data-kiosk-tab="feed">🕒 Today's Feed</button>
         <button class="kiosk-nav-btn ${tab === "info" ? "active" : ""}" data-kiosk-tab="info">🎉 Holidays</button>
@@ -288,37 +307,44 @@
   }
 
   function renderQrPunchTabHtml() {
-    const s = cloud().settings || {};
-    const qrRadius = Number(s.QR_GPS_RADIUS || 40);
+    const qrRadius = getKioskRadiusMeters();
     const recentQr = KIOSK_STATE.todayTerminalLogs.slice(0, 6);
     return `
-      <div class="card" style="text-align:center;box-shadow:var(--shadow-lg);">
-        <h2 style="color:var(--navy);font-size:1.15rem;font-weight:900;margin:0 0 2px;">📷 Rapid QR + Face Attendance</h2>
-        <p style="font-size:0.78rem;color:var(--text-muted);margin:0 0 8px;">Shared mobile mode for staff without smartphones • Strict ${qrRadius}m GPS + Face Check</p>
+      <div class="card kiosk-card-compact" style="text-align:center;box-shadow:var(--shadow-lg);">
+        <h2 style="color:var(--navy);font-size:1.1rem;font-weight:900;margin:0 0 2px;">📷 Rapid QR + Face Attendance</h2>
+        <p class="kiosk-subtitle" style="font-size:0.76rem;color:var(--text-muted);margin:0 0 6px;">Shared mobile mode for staff without phones • Strict ${qrRadius}m GPS + AI Face Check</p>
 
-        <div id="qrGpsStatusBar" style="padding:8px 12px;border-radius:10px;background:#e0f2fe;border:1.5px solid #38bdf8;color:#0369a1;font-size:0.79rem;font-weight:800;margin-bottom:10px;">
+        <div class="kiosk-steps-strip">
+          <span><strong>1️⃣</strong> Show QR Badge</span>
+          <span class="kiosk-step-arrow">→</span>
+          <span><strong>2️⃣</strong> Look at Camera</span>
+          <span class="kiosk-step-arrow">→</span>
+          <span><strong>3️⃣</strong> Auto IN / OUT</span>
+        </div>
+
+        <div id="qrGpsStatusBar" style="padding:7px 10px;border-radius:10px;background:#e0f2fe;border:1.5px solid #38bdf8;color:#0369a1;font-size:0.77rem;font-weight:800;margin-bottom:8px;">
           📡 Checking ${qrRadius}m campus GPS zone...
         </div>
 
-        <div class="kiosk-cam-wrap">
-          <video id="kioskVideo" class="camera-frame" autoplay playsinline muted style="max-width:290px;border:3px solid #06b6d4;border-radius:18px;display:block;"></video>
+        <div class="kiosk-cam-wrap kiosk-cam-compact">
+          <video id="kioskVideo" class="camera-frame kiosk-video-compact" autoplay playsinline muted style="max-width:260px;border:3px solid #06b6d4;border-radius:18px;display:block;"></video>
           <div class="kiosk-face-guide"></div>
-          <div style="margin-top:6px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
+          <div style="margin-top:5px;display:flex;justify-content:center;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn btn-outline btn-sm" id="qrGpsRecheckBtn">📡 Recheck ${qrRadius}m GPS</button>
             <button type="button" class="btn btn-outline btn-sm" id="kioskCamRetryBtn">🔄 Restart Cam</button>
           </div>
         </div>
 
-        <div id="qrScanStatus" style="min-height:26px;font-size:0.86rem;font-weight:800;color:#0f172a;margin:8px 0;">
-          Show staff QR badge to camera or enter Employee Code below
+        <div id="qrScanStatus" style="min-height:24px;font-size:0.83rem;font-weight:800;color:#0f172a;margin:6px 0;">
+          Hold QR badge in camera OR enter code below
         </div>
 
-        <div class="row-2" style="text-align:left;max-width:440px;margin:8px auto 0;">
-          <input id="qrManualCode" placeholder="Manual Code (e.g. EMP101)" style="text-transform:uppercase;font-weight:800;text-align:center;">
+        <div class="row-2" style="text-align:left;max-width:440px;margin:6px auto 0;">
+          <input id="qrManualCode" placeholder="Code (e.g. EMP105)" style="text-transform:uppercase;font-weight:800;text-align:center;">
           <button type="button" class="btn btn-green" id="qrManualPunchBtn">⚡ Instant Face Punch</button>
         </div>
 
-        <div style="margin-top:12px;text-align:left;font-size:0.76rem;color:#475569;">
+        <div style="margin-top:10px;text-align:left;font-size:0.75rem;color:#475569;">
           <strong>Recent Rapid Punches (${recentQr.length}):</strong>
           ${recentQr.length === 0 ? " <span>None yet this session.</span>" : recentQr.map(l => `<div style="padding:3px 0;border-bottom:1px solid #f1f5f9;">✅ <strong>${esc(l.name)}</strong> (${esc(l.empId)}) — <strong>${esc(l.type)}</strong> at ${esc(l.time)}</div>`).join("")}
         </div>
@@ -334,8 +360,7 @@
   }
 
   async function verifyQr20mGps(announce = true) {
-    const s = cloud().settings || {};
-    const qrRadius = Number(s.QR_GPS_RADIUS || 40);
+    const qrRadius = getKioskRadiusMeters();
     const bar = document.getElementById("qrGpsStatusBar");
     if (typeof global.verifyCampusFence !== "function") {
       return { allowed: true, distance: 0, coords: "NO_GPS_HELPER", maxRadius: qrRadius };
@@ -415,13 +440,13 @@
 
   function getEmpTodayStatusKiosk(empCode) {
     const today = todayStr();
-    const code = String(empCode || "").toUpperCase();
+    const code = normEmpKeyKiosk(empCode);
     const logs = (cloud().attendance || []).filter(
-      r => String(r.Emp_Code || "").toUpperCase() === code && normKioskDate(r.Date) === today
+      r => normEmpKeyKiosk(r.Emp_Code) === code && normKioskDate(r.Date) === today
     );
-    const inLogs = logs.filter(r => String(r.Type || r.Action || "").toUpperCase() === "IN");
+    const inLogs = logs.filter(r => String(r.Type || r.Action || "").trim().toUpperCase() === "IN");
     const inLog = inLogs[0] || null;
-    const outLog = logs.find(r => String(r.Type || r.Action || "").toUpperCase() === "OUT") || null;
+    const outLog = logs.find(r => String(r.Type || r.Action || "").trim().toUpperCase() === "OUT") || null;
     let lastInLog = inLogs.length ? inLogs[inLogs.length - 1] : null;
     let lastInMins = null;
     inLogs.forEach(r => {
@@ -449,17 +474,24 @@
 
   async function processRapidQrFacePunch(empCodeRaw) {
     if (KIOSK_STATE.qrBusy) return;
-    const empCode = String(empCodeRaw || "").trim().toUpperCase();
+    const empCode = normEmpKeyKiosk(empCodeRaw);
     const statusEl = document.getElementById("qrScanStatus");
+    const manualBtn = document.getElementById("qrManualPunchBtn");
+    const origManualTxt = manualBtn ? manualBtn.textContent : "";
     const setSt = (color, txt) => {
       if (statusEl) {
         statusEl.style.color = color;
         statusEl.textContent = txt;
       }
     };
+    try {
+      if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+        document.activeElement.blur();
+      }
+    } catch (_) {}
 
     const emp = findEmpSafe(empCode);
-    if (!emp || String(emp.Status || "Active").toLowerCase() !== "active") {
+    if (!emp || String(emp.Status || "Active").trim().toLowerCase() !== "active") {
       setSt("#dc2626", `❌ Unknown or inactive staff code: ${empCode}`);
       if (typeof global.speakEnglish === "function") global.speakEnglish("Invalid employee code.");
       KIOSK_STATE.qrCooldownUntil = Date.now() + 2000;
@@ -467,9 +499,21 @@
     }
 
     KIOSK_STATE.qrBusy = true;
+    if (manualBtn) {
+      manualBtn.disabled = true;
+      manualBtn.textContent = "⏳ Verifying...";
+    }
     try {
       // 0. STRICT ONCE-PER-DAY CHECK before even capturing photo!
-      const punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
+      let punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
+      if (punchType === "IN" && navigator.onLine && typeof global.syncAllData === "function") {
+        // Quick guard: ensure another phone didn't already record IN today
+        try {
+          setSt("#2563eb", `🔄 Checking today's record for ${emp.Full_Name}...`);
+          await global.syncAllData(false);
+          punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
+        } catch (_) {}
+      }
       if (punchType === "COMPLETE") {
         const stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
         setSt("#15803d", `✅ ${emp.Full_Name} already completed attendance today (IN ${stToday.inLog.Time} → OUT ${stToday.outLog.Time}).`);
@@ -597,30 +641,36 @@
       renderKioskPage();
     } finally {
       KIOSK_STATE.qrBusy = false;
+      const b = document.getElementById("qrManualPunchBtn");
+      if (b) {
+        b.disabled = false;
+        b.textContent = origManualTxt || "⚡ Instant Face Punch";
+      }
     }
   }
 
   function renderPunchTabHtml() {
+    const qrRadius = getKioskRadiusMeters();
     return `
-      <div class="card" style="text-align:center;box-shadow:var(--shadow-lg);">
-        <h2 style="color:var(--navy);font-size:1.22rem;font-weight:900;margin:0 0 2px;">Shree Swaminarayan Gurukul International School, Bharuch</h2>
-        <p style="font-size:0.78rem;color:var(--text-muted);margin:0 0 10px;">Dual-Verified Biometric Selfie & PIN Attendance</p>
+      <div class="card kiosk-card-compact" style="text-align:center;box-shadow:var(--shadow-lg);">
+        <h2 class="kiosk-school-title" style="color:var(--navy);font-size:1.12rem;font-weight:900;margin:0 0 2px;">Shree Swaminarayan Gurukul International School, Bharuch</h2>
+        <p class="kiosk-subtitle" style="font-size:0.75rem;color:var(--text-muted);margin:0 0 6px;">Dual-Verified Selfie & PIN Attendance • ${qrRadius}m GPS</p>
 
-        <div id="kioskLiveClock" class="kiosk-clock">--:--:--</div>
-        <div id="kioskLiveDate" style="font-size:0.82rem;color:var(--text-muted);font-weight:700;margin-bottom:12px;"></div>
+        <div id="kioskLiveClock" class="kiosk-clock kiosk-clock-compact">--:--:--</div>
+        <div id="kioskLiveDate" class="kiosk-date-compact" style="font-size:0.78rem;color:var(--text-muted);font-weight:700;margin-bottom:8px;"></div>
 
-        <div class="kiosk-cam-wrap">
-          <video id="kioskVideo" class="camera-frame" autoplay playsinline muted style="max-width:270px;border:3px solid var(--cyan,#06b6d4);border-radius:18px;display:block;"></video>
+        <div class="kiosk-cam-wrap kiosk-cam-compact">
+          <video id="kioskVideo" class="camera-frame kiosk-video-compact" autoplay playsinline muted style="max-width:250px;border:3px solid var(--cyan,#06b6d4);border-radius:18px;display:block;"></video>
           <div class="kiosk-face-guide"></div>
-          <div style="margin-top:6px;display:flex;justify-content:center;gap:8px;align-items:center;">
-            <span id="kioskCamBadge" class="pill ${KIOSK_STATE.cameraReady ? "pill-green" : "pill-amber"}" style="font-size:0.7rem;">
-              ${KIOSK_STATE.cameraReady ? "📸 Live Camera Ready" : "⏳ Starting Camera..."}
+          <div style="margin-top:5px;display:flex;justify-content:center;gap:6px;align-items:center;flex-wrap:wrap;">
+            <span id="kioskCamBadge" class="pill ${KIOSK_STATE.cameraReady ? "pill-green" : "pill-amber"}" style="font-size:0.68rem;">
+              ${KIOSK_STATE.cameraReady ? "📸 Camera Ready" : "⏳ Starting Camera..."}
             </span>
             <button type="button" class="btn btn-outline btn-sm" id="kioskCamRetryBtn">🔄 Restart Cam</button>
           </div>
         </div>
 
-        <div class="row-2" style="text-align:left;margin-top:6px;">
+        <div class="row-2" style="text-align:left;margin-top:4px;">
           <div>
             <label>Employee Code</label>
             <input id="kioskEmpId" type="text" placeholder="Example: EMP101" autocomplete="off" style="text-transform:uppercase;font-weight:800;text-align:center;letter-spacing:1px;">
@@ -653,16 +703,16 @@
             : ""
         }
 
-        <div id="kioskMsgBox" style="min-height:22px;font-size:0.82rem;font-weight:700;margin:8px 0 10px;"></div>
+        <div id="kioskMsgBox" style="min-height:22px;font-size:0.82rem;font-weight:700;margin:6px 0 8px;"></div>
 
-        <div class="row-2">
-          <button class="btn btn-green" data-kiosk-punch="IN">✅ Punch IN</button>
-          <button class="btn btn-danger" data-kiosk-punch="OUT">🚪 Punch OUT</button>
+        <div class="row-2 kiosk-punch-actions">
+          <button type="button" class="btn btn-green" data-kiosk-punch="IN">✅ Punch IN</button>
+          <button type="button" class="btn btn-danger" data-kiosk-punch="OUT">🚪 Punch OUT</button>
         </div>
       </div>
 
-      <div class="card" style="padding:12px 16px;text-align:center;font-size:0.76rem;color:var(--text-muted);">
-        🛡️ <strong>SmartGuard Anti-Proxy Shield:</strong> 3 failed attempts trigger a persistent 30-second lockout. Inputs auto-clear after 30s for staff privacy.
+      <div class="card" style="padding:10px 14px;text-align:center;font-size:0.74rem;color:var(--text-muted);">
+        🛡️ <strong>SmartGuard Anti-Proxy Shield:</strong> 3 failed attempts trigger a 30s lockout. Camera stays visible when typing closes.
       </div>
     `;
   }
@@ -880,8 +930,20 @@
     });
     bind("kioskClearBtn", "click", clearPunchInputs);
 
+    const restoreViewAfterKb = () => {
+      setTimeout(() => {
+        const active = document.activeElement;
+        if (!active || !/INPUT|TEXTAREA|SELECT/.test(active.tagName)) {
+          try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (_) {}
+          attachStreamToVideoElement();
+        }
+      }, 180);
+    };
     bind("kioskEmpId", "focus", () => { KIOSK_STATE.activeInputId = "kioskEmpId"; });
     bind("kioskPin", "focus", () => { KIOSK_STATE.activeInputId = "kioskPin"; });
+    bind("kioskEmpId", "blur", restoreViewAfterKb);
+    bind("kioskPin", "blur", restoreViewAfterKb);
+    bind("qrManualCode", "blur", restoreViewAfterKb);
     bind("kioskEmpId", "input", schedulePrivacyReset);
     bind("kioskPin", "input", schedulePrivacyReset);
     bind("kioskPin", "keydown", ev => {
@@ -1075,11 +1137,26 @@
     const empIdEl = document.getElementById("kioskEmpId");
     const pinEl = document.getElementById("kioskPin");
     const msgEl = document.getElementById("kioskMsgBox");
+    const tappedBtn = document.querySelector(`[data-kiosk-punch="${punchType}"]`);
+    const origBtnText = tappedBtn ? tappedBtn.textContent : "";
+
+    try {
+      if (document.activeElement && /INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+        document.activeElement.blur();
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (_) {}
 
     const setMsg = (color, text) => {
       if (msgEl) {
         msgEl.style.color = color;
         msgEl.textContent = text;
+      }
+    };
+    const setPunchBusy = busy => {
+      document.querySelectorAll("[data-kiosk-punch]").forEach(b => { b.disabled = busy; });
+      if (tappedBtn) {
+        tappedBtn.textContent = busy ? `⏳ Checking ${punchType}...` : origBtnText;
       }
     };
 
@@ -1090,7 +1167,7 @@
       return;
     }
 
-    const empId = String(empIdEl?.value || "").trim().toUpperCase();
+    const empId = normEmpKeyKiosk(empIdEl?.value || "");
     const pin = String(pinEl?.value || "").trim();
 
     if (!empId || !pin) {
@@ -1099,7 +1176,7 @@
     }
 
     const emp = findEmpSafe(empId);
-    if (!emp || String(emp.PIN || "") !== pin) {
+    if (!emp || String(emp.PIN || "").trim() !== pin) {
       if (pinEl) pinEl.value = "";
       const failRes = recordKioskAuthFailure();
       if (typeof global.playAlertTone === "function") global.playAlertTone();
@@ -1125,46 +1202,60 @@
       return;
     }
     const today = todayStr();
-    const stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
-    if (punchType === "IN" && stToday.inLocked) {
-      setMsg("var(--amber)", `⏳ IN locked for ${stToday.inCooldownMins} min (${stToday.inMinsLeft} min left). Last IN: ${stToday.lastInLog.Time}.`);
-      if (typeof global.speakEnglish === "function") {
-        global.speakEnglish(`Already checked in at ${stToday.lastInLog.Time}. Please try again after ${stToday.inMinsLeft} minutes.`);
+    let stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
+    setPunchBusy(true);
+    try {
+      if (punchType === "OUT" && !stToday.hasIn && navigator.onLine && typeof global.syncAllData === "function") {
+        setMsg("var(--blue)", "🔄 Syncing today's IN record from cloud...");
+        try {
+          await global.syncAllData(false);
+          stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
+        } catch (_) {}
       }
-      return;
-    }
-    if (punchType === "OUT" && !stToday.hasIn) {
-      setMsg("var(--amber)", "⚠️ Please punch IN first before punching OUT.");
-      if (typeof global.speakEnglish === "function") global.speakEnglish("Please punch in first.");
-      return;
-    }
-    if (punchType === "OUT" && stToday.hasOut) {
-      setMsg("var(--amber)", `✅ Already checked OUT today at ${stToday.outLog.Time}. Only 1 OUT allowed.`);
-      if (typeof global.speakEnglish === "function") global.speakEnglish(`Already checked out today at ${stToday.outLog.Time}.`);
-      return;
-    }
-
-    // Enforce 40m GPS check on Shared Kiosk PIN Punch too!
-    const sCfg = cloud().settings || {};
-    const gpsRuleOn = String(sCfg.GPS_RULE || "ON").toUpperCase() !== "OFF";
-    const qrRadius = Number(sCfg.QR_GPS_RADIUS || 40);
-    let fence = { allowed: true, distance: 0, coords: "KIOSK_TERMINAL", maxRadius: qrRadius };
-    if (gpsRuleOn && typeof global.verifyCampusFence === "function") {
-      setMsg("var(--blue)", `📡 Checking ${qrRadius}m campus GPS...`);
-      fence = await global.verifyCampusFence(qrRadius);
-      if (!fence.allowed) {
-        setMsg("var(--danger)", `❌ Outside ${qrRadius}m zone (${fence.distance >= 0 ? fence.distance + "m" : "GPS off"}) — Punch blocked!`);
-        if (typeof global.speakOutOfFenceAlert === "function") global.speakOutOfFenceAlert(fence.distance, qrRadius);
-        if (typeof global.playAlertTone === "function") global.playAlertTone();
+      if (punchType === "IN" && stToday.inLocked) {
+        setMsg("var(--amber)", `⏳ IN locked for ${stToday.inCooldownMins} min (${stToday.inMinsLeft} min left). Last IN: ${stToday.lastInLog.Time}.`);
+        if (typeof global.speakEnglish === "function") {
+          global.speakEnglish(`Already checked in at ${stToday.lastInLog.Time}. Please try again after ${stToday.inMinsLeft} minutes.`);
+        }
         return;
       }
-    }
+      if (punchType === "OUT" && !stToday.hasIn) {
+        setMsg("var(--amber)", "⚠️ No IN punch found for today. Please punch IN first before punching OUT.");
+        if (typeof global.speakEnglish === "function") global.speakEnglish("Please punch in first.");
+        return;
+      }
+      if (punchType === "OUT" && stToday.hasOut) {
+        setMsg("var(--amber)", `✅ Already checked OUT today at ${stToday.outLog.Time}. Only 1 OUT allowed.`);
+        if (typeof global.speakEnglish === "function") global.speakEnglish(`Already checked out today at ${stToday.outLog.Time}.`);
+        return;
+      }
 
-    // Enforce Selfie Rule & Live Blank-Lens Check
-    const selfieRequired = !(sCfg.SELFIE_RULE === "OFF");
-    const video = document.getElementById("kioskVideo");
-    const track = KIOSK_STATE.camStream ? KIOSK_STATE.camStream.getVideoTracks()[0] : null;
-    const cameraLive = Boolean(video && track && track.readyState === "live" && video.videoWidth > 0 && video.readyState >= 2);
+      // Enforce campus GPS radius on Shared Kiosk PIN Punch
+      const sCfg = cloud().settings || {};
+      const gpsRuleOn = String(sCfg.GPS_RULE || "ON").toUpperCase() !== "OFF";
+      const qrRadius = getKioskRadiusMeters(sCfg);
+      let fence = { allowed: true, distance: 0, coords: "KIOSK_TERMINAL", maxRadius: qrRadius };
+      if (gpsRuleOn && typeof global.verifyCampusFence === "function") {
+        setMsg("var(--blue)", `📡 Checking ${qrRadius}m campus GPS...`);
+        fence = await global.verifyCampusFence(qrRadius);
+        if (!fence.allowed) {
+          setMsg("var(--danger)", `❌ Outside ${qrRadius}m zone (${fence.distance >= 0 ? fence.distance + "m" : "GPS off"}) — Punch blocked!`);
+          if (typeof global.speakOutOfFenceAlert === "function") global.speakOutOfFenceAlert(fence.distance, qrRadius);
+          if (typeof global.playAlertTone === "function") global.playAlertTone();
+          return;
+        }
+      }
+
+      // Enforce Selfie Rule & Live Blank-Lens Check (re-attach video after mobile keyboard closes)
+      const selfieRequired = !(sCfg.SELFIE_RULE === "OFF");
+      attachStreamToVideoElement();
+      let video = document.getElementById("kioskVideo");
+      let track = KIOSK_STATE.camStream ? KIOSK_STATE.camStream.getVideoTracks()[0] : null;
+      if ((!video || !video.videoWidth || video.readyState < 2) && track && track.readyState === "live") {
+        await new Promise(r => setTimeout(r, 250));
+        video = document.getElementById("kioskVideo");
+      }
+      const cameraLive = Boolean(video && track && track.readyState === "live" && video.videoWidth > 0 && video.readyState >= 2);
 
     let rawSelfieBase64 = "";
     let selfieBase64 = "";
@@ -1301,10 +1392,14 @@
       setMsg("var(--green)", `✅ ${emp.Full_Name}'s ${punchType} punch verified & saved!`);
     } finally {
       KIOSK_STATE.isSubmitting = false;
+      setPunchBusy(false);
       setTimeout(() => {
         const m = document.getElementById("kioskMsgBox");
-        if (m) m.textContent = "";
-      }, 3500);
+        if (m && m.textContent && m.textContent.startsWith("✅")) m.textContent = "";
+      }, 6000);
+    }
+    } finally {
+      setPunchBusy(false);
     }
   }
 

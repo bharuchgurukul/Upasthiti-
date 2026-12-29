@@ -680,8 +680,8 @@
       const unlockTimeStr = `${String(uh12).padStart(2, "0")}:${String(um).padStart(2, "0")} ${ap}`;
       return { lastInLog, locked, minsLeft, unlockTimeStr };
     })();
-    const shiftStart = s.LATE_CUTOFF_TIME || "08:00";
-    const shiftEnd = s.SHIFT_END_TIME || "17:30";
+    const shiftStart = typeof global.normalizeTimeHHMM === "function" ? global.normalizeTimeHHMM(s.LATE_CUTOFF_TIME, "08:00") : (s.LATE_CUTOFF_TIME || "08:00");
+    const shiftEnd = typeof global.normalizeTimeHHMM === "function" ? global.normalizeTimeHHMM(s.SHIFT_END_TIME, "17:30") : (s.SHIFT_END_TIME || "17:30");
     const outExtraMins = (() => {
       if (!outLog) return 0;
       const om = parseMinutesFromTimeStr(outLog.Time);

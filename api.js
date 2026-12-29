@@ -1572,6 +1572,29 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  function normalizeTimeHHMM(val, fallback = "08:00") {
+    if (val instanceof Date && !Number.isNaN(val.getTime())) {
+      return `${String(val.getHours()).padStart(2, "0")}:${String(val.getMinutes()).padStart(2, "0")}`;
+    }
+    const s = String(val ?? "").replace(/^'/, "").trim();
+    if (!s) return fallback;
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}.*Z$/i.test(s)) {
+      const dt = new Date(s);
+      if (!Number.isNaN(dt.getTime())) {
+        return `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+      }
+    }
+    const match = s.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
+    if (!match) return fallback;
+    let h = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10);
+    const ampm = match[3] ? match[3].toUpperCase() : "";
+    if (ampm === "PM" && h < 12) h += 12;
+    if (ampm === "AM" && h === 12) h = 0;
+    if (h < 0 || h > 23 || m < 0 || m > 59) return fallback;
+    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  }
+
   function parseTimeMinsSafe(timeStr) {
     const s = String(timeStr || "").trim().toUpperCase();
     if (!s) return null;
@@ -1720,6 +1743,7 @@
   global.toggleVoiceMute = toggleVoiceMute;
   global.computeFaceMatchScore = computeFaceMatchScore;
   global.normDateSafe = normDateSafe;
+  global.normalizeTimeHHMM = normalizeTimeHHMM;
   global.parseTimeMinsSafe = parseTimeMinsSafe;
   global.formatDurationMins = formatDurationMins;
   global.getLateEarlyBadgeInfo = getLateEarlyBadgeInfo;

@@ -4066,12 +4066,30 @@
         </div>
       `;
     } else if (layer === "shifts") {
+      const normHHMM = (v, fb) =>
+        typeof global.normalizeTimeHHMM === "function"
+          ? global.normalizeTimeHHMM(v, fb)
+          : (() => {
+              const str = String(v ?? "").replace(/^'/, "").trim();
+              const m = str.match(/(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?/i);
+              if (!m) return fb;
+              let h = parseInt(m[1], 10);
+              const mins = parseInt(m[2], 10);
+              const ap = m[3] ? m[3].toUpperCase() : "";
+              if (ap === "PM" && h < 12) h += 12;
+              if (ap === "AM" && h === 12) h = 0;
+              return h >= 0 && h <= 23 && mins >= 0 && mins <= 59
+                ? `${String(h).padStart(2, "0")}:${String(mins).padStart(2, "0")}`
+                : fb;
+            })();
+      const shiftStartVal = normHHMM(s.LATE_CUTOFF_TIME, "08:00");
+      const shiftEndVal = normHHMM(s.SHIFT_END_TIME, "17:30");
       contentHtml = `
         <div class="card" style="max-width:700px;">
           <div class="card-header"><span>⏰ Shift Timing, Grace & Half-Day Rules</span></div>
           <div class="row-2">
-            <div><label>Shift Start / Late Cutoff (HH:MM)</label><input id="ftLateCutoff" type="time" value="${esc(s.LATE_CUTOFF_TIME || "08:00")}"></div>
-            <div><label>Shift End / OT Starts After (HH:MM)</label><input id="ftShiftEnd" type="time" value="${esc(s.SHIFT_END_TIME || "17:30")}"></div>
+            <div><label>Shift Start / Late Cutoff (HH:MM)</label><input id="ftLateCutoff" type="time" value="${esc(shiftStartVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftStartVal)}</strong></small></div>
+            <div><label>Shift End / OT Starts After (HH:MM)</label><input id="ftShiftEnd" type="time" value="${esc(shiftEndVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftEndVal)}</strong></small></div>
             <div><label>Grace Period (Minutes)</label><input id="ftGrace" type="number" min="0" max="60" value="${esc(s.GRACE_MINS ?? 0)}"></div>
             <div><label>Half-Day Threshold (Hours)</label><input id="ftHalfDay" type="number" min="1" max="8" step="0.5" value="${esc(s.HALF_DAY_HOURS ?? 4)}"></div>
             <div>
@@ -4162,9 +4180,10 @@
         FACE_ALLOW_PENDING_FALLBACK: document.getElementById("ftFaceFallback") ? document.getElementById("ftFaceFallback").value : "ON"
       });
     } else if (mode === "shifts") {
+      const nTime = (v, fb) => (typeof global.normalizeTimeHHMM === "function" ? global.normalizeTimeHHMM(v, fb) : (v || fb));
       Object.assign(payload, {
-        LATE_CUTOFF_TIME: document.getElementById("ftLateCutoff").value || "08:00",
-        SHIFT_END_TIME: document.getElementById("ftShiftEnd") ? (document.getElementById("ftShiftEnd").value || "17:30") : "17:30",
+        LATE_CUTOFF_TIME: nTime(document.getElementById("ftLateCutoff").value, "08:00"),
+        SHIFT_END_TIME: nTime(document.getElementById("ftShiftEnd") ? document.getElementById("ftShiftEnd").value : "", "17:30"),
         GRACE_MINS: Math.max(0, Number(document.getElementById("ftGrace").value || 0)),
         HALF_DAY_HOURS: Math.max(1, Number(document.getElementById("ftHalfDay").value || 4)),
         WEEKEND_RULE: document.getElementById("ftWeekend").value
@@ -5145,8 +5164,8 @@
             <div><label>Staff Mobile Radius (m)</label><input id="setRad" type="number" min="15" max="5000" value="${esc(s.GPS_RADIUS || 40)}"></div>
           </div>
           <div class="row-2" style="margin-bottom:10px;">
-            <div><label>QR / Shared Mobile Radius (m)</label><input id="setQrRad" type="number" min="10" max="500" value="${esc(s.QR_GPS_RADIUS || 40)}"></div>
-            <div style="font-size:0.76rem;color:#64748b;display:flex;align-items:center;">Strict 40m campus zone applied to QR + Face punch stations.</div>
+            <div><label>QR / Shared Kiosk Radius (m)</label><input id="setQrRad" type="number" min="10" max="500" value="${esc(s.QR_GPS_RADIUS || s.GPS_RADIUS || 50)}"></div>
+            <div style="font-size:0.76rem;color:#64748b;display:flex;align-items:center;">Campus radius for Shared Kiosk & QR + Face punches (matches main GPS radius if kept in sync).</div>
           </div>
           <div class="row-2" style="margin-bottom:12px;">
             <button class="btn btn-outline" id="gpsCurrBtn">📍 Use Current Location</button>

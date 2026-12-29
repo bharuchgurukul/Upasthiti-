@@ -669,6 +669,23 @@ tbody tr:hover {
 .bn-btn.active { color: var(--red); }
 
 /* ---------- 7. RESPONSIVE & ACCESSIBILITY RULES ---------- */
+.kiosk-steps-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  margin: 0 auto 8px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px dashed #94a3b8;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #0f172a;
+}
+.kiosk-step-arrow { color: #dc2626; font-weight: 900; }
+
 @media (max-width: 860px) {
   .sidebar { transform: translateX(-100%); }
   .sidebar.open { transform: translateX(0); }
@@ -683,7 +700,31 @@ tbody tr:hover {
   .row-3 {
     grid-template-columns: 1fr;
   }
-  .kiosk-clock { font-size: 1.75rem; }
+  .kiosk-clock { font-size: 1.55rem; }
+  .kiosk-clock-compact { font-size: 1.38rem; margin-bottom: 1px; }
+  .kiosk-date-compact { font-size: 0.72rem !important; margin-bottom: 6px !important; }
+  .kiosk-school-title { font-size: 0.96rem !important; }
+  .kiosk-subtitle { display: none; }
+  .kiosk-card-compact { padding: 10px 12px !important; }
+  .kiosk-cam-compact {
+    position: sticky;
+    top: 54px;
+    z-index: 25;
+    background: rgba(255, 255, 255, 0.96);
+    padding: 4px 6px 6px;
+    border-radius: 14px;
+    margin-bottom: 6px !important;
+  }
+  .kiosk-video-compact {
+    max-width: 168px !important;
+    max-height: 168px !important;
+    object-fit: cover;
+    margin: 0 auto;
+  }
+  .kiosk-punch-actions {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px;
+  }
   .card { padding: 14px; }
 }
 
