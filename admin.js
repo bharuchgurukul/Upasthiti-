@@ -49,7 +49,9 @@
     approvalQuery: "",
     staffQuery: "",
     staffDept: "ALL",
-    staffStatus: "ALL",
+    staffStatus: "Active", // default clean Active view; click Inactive/All to inspect!
+    editingEmpCode: "",
+    qrIncludeInactive: false,
     photoPreviewUrl: "",
     historyQuery: "",
     historyPriority: "ALL",
@@ -2838,14 +2840,24 @@
 
     const weakList = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active" && WEAK_PINS.has(String(e.PIN || "")));
     const adminList = emps.filter(e => String(e.Role || "").toLowerCase() === "admin");
+    const activeCount = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active").length;
+    const inactiveCount = emps.length - activeCount;
+    const deviceLockList = cloud().deviceLocks || [];
+    const editingCode = String(ADMIN_STATE.editingEmpCode || "").toUpperCase();
+    const editingEmp = editingCode ? findEmployeeSafe(editingCode) : null;
 
     let contentHtml = "";
     if (layer === "directory") {
       contentHtml = `
         <div class="card">
           <div class="card-header">
-            <span>👥 Staff Directory (${filtered.length} / ${emps.length})</span>
-            <button class="btn btn-primary btn-sm" data-set-layer="staff:form">➕ Add New Staff</button>
+            <span>👥 Staff Directory (${filtered.length} shown)</span>
+            <button type="button" class="btn btn-primary btn-sm" id="stGoAddBtn">➕ Add New Staff</button>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+            <button type="button" class="btn ${ADMIN_STATE.staffStatus === "Active" ? "btn-green" : "btn-outline"} btn-sm" data-st-quick="Active">✅ Active (${activeCount})</button>
+            <button type="button" class="btn ${ADMIN_STATE.staffStatus === "Inactive" ? "btn-danger" : "btn-outline"} btn-sm" data-st-quick="Inactive">🚫 Inactive (${inactiveCount})</button>
+            <button type="button" class="btn ${ADMIN_STATE.staffStatus === "ALL" ? "btn-dark" : "btn-outline"} btn-sm" data-st-quick="ALL">All (${emps.length})</button>
           </div>
           <div class="adm-toolbar">
             <input id="stSearch" placeholder="🔍 Search Code, Name, Dept, Mobile..." value="${esc(ADMIN_STATE.staffQuery)}">
@@ -2854,9 +2866,9 @@
               ${depts.map(d => `<option value="${esc(d)}" ${ADMIN_STATE.staffDept === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
             </select>
             <select id="stStatusFilter">
-              <option value="ALL" ${ADMIN_STATE.staffStatus === "ALL" ? "selected" : ""}>All Status</option>
-              <option value="Active" ${ADMIN_STATE.staffStatus === "Active" ? "selected" : ""}>Active</option>
-              <option value="Inactive" ${ADMIN_STATE.staffStatus === "Inactive" ? "selected" : ""}>Inactive</option>
+              <option value="ALL" ${ADMIN_STATE.staffStatus === "ALL" ? "selected" : ""}>All Status (${emps.length})</option>
+              <option value="Active" ${ADMIN_STATE.staffStatus === "Active" ? "selected" : ""}>Active (${activeCount})</option>
+              <option value="Inactive" ${ADMIN_STATE.staffStatus === "Inactive" ? "selected" : ""}>Inactive (${inactiveCount})</option>
             </select>
           </div>
           <div class="table-wrap">
@@ -2871,9 +2883,9 @@
                           const pUrl = safeUrl(e.Photo_URL);
                           const initial = esc(String(e.Full_Name || "S")[0]).toUpperCase();
                           const isActive = String(e.Status || "Active").toLowerCase() === "active";
-                          const isWeak = WEAK_PINS.has(String(e.PIN || ""));
+                          const isWeak = isActive && WEAK_PINS.has(String(e.PIN || ""));
                           return `
-                            <tr>
+                            <tr ${!isActive ? `style="opacity:0.65;background:#f8fafc;"` : ""}>
                               <td>${pUrl ? `<img src="${esc(pUrl)}" class="avatar" style="cursor:pointer;" alt="${esc(e.Full_Name || e.Emp_Code)}" title="Click to view photo">` : `<div class="avatar">${initial}</div>`}</td>
                               <td>
                                 <a href="javascript:void(0)" data-staff-detail="${esc(e.Emp_Code)}" style="color:var(--navy);font-weight:900;text-decoration:underline;text-decoration-color:rgba(185,28,28,0.35);cursor:pointer;">${esc(e.Emp_Code)}</a><br>
@@ -2886,9 +2898,10 @@
                                 ${isWeak ? `<br><span class="adm-badge-warn">Weak PIN</span>` : ""}
                               </td>
                               <td><span class="pill pill-blue">PL:${esc(e.PL ?? 0)} CL:${esc(e.CL ?? 0)} SL:${esc(e.SL ?? 0)}</span></td>
-                              <td>
-                                <button class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">Edit</button>
-                                <button class="btn btn-outline btn-sm" data-staff-cal="${esc(e.Emp_Code)}">📆 Calendar</button>
+                              <td style="white-space:nowrap;">
+                                <button type="button" class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">✏️ Edit</button>
+                                <button type="button" class="btn ${isActive ? "btn-amber" : "btn-green"} btn-sm" data-staff-toggle-status="${esc(e.Emp_Code)}" data-next-status="${isActive ? "Inactive" : "Active"}">${isActive ? "Deactivate" : "Activate"}</button>
+                                <button type="button" class="btn btn-outline btn-sm" data-staff-cal="${esc(e.Emp_Code)}" title="Calendar">📆</button>
                               </td>
                             </tr>
                           `;
@@ -2901,14 +2914,18 @@
         </div>
       `;
     } else if (layer === "form") {
+      const editIsActive = editingEmp ? String(editingEmp.Status || "Active").toLowerCase() === "active" : true;
       contentHtml = `
         <div class="card" style="max-width:740px;">
           <div class="card-header">
-            <span>➕ Add / Update Staff Profile</span>
-            <button class="btn btn-outline btn-sm" id="stClearBtn">🧹 Clear Form</button>
+            <span>${editingEmp ? `✏️ Edit Staff: ${esc(editingEmp.Full_Name || editingEmp.Emp_Code)} (${esc(editingEmp.Emp_Code)})` : "➕ Add New Staff Member"}</span>
+            <button type="button" class="btn btn-outline btn-sm" id="stClearBtn">${editingEmp ? "➕ Switch to New" : "🧹 Clear Form"}</button>
           </div>
           <div class="row-2">
-            <div><label>Employee Code *</label><input id="stCode" placeholder="Example: EMP102"></div>
+            <div>
+              <label>Employee Code * ${editingEmp ? `<span style="font-size:0.7rem;color:#64748b;">(Locked while editing)</span>` : ""}</label>
+              <input id="stCode" placeholder="Example: EMP102" ${editingEmp ? `readonly style="background:#f1f5f9;font-weight:800;cursor:not-allowed;"` : ""}>
+            </div>
             <div><label>Full Name *</label><input id="stName" placeholder="Employee full name"></div>
           </div>
           <div class="row-2">
@@ -2933,34 +2950,59 @@
             <div><label>SL Quota</label><input id="stSL" type="number" min="0" value="6"></div>
           </div>
           <label>Employee Photo (Max 5MB, PNG/JPEG/WEBP — click photo to enlarge)</label>
-          <div style="display:flex;align-items:center;gap:12px;margin:6px 0 10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:12px;margin:6px 0 12px;flex-wrap:wrap;">
             <img id="stPhotoPreview" src="" alt="Profile Photo Preview" style="display:none;width:72px;height:72px;border-radius:14px;object-fit:cover;border:2px solid #cbd5e1;cursor:pointer;" title="Click to enlarge photo" />
             <input id="stPhoto" type="file" accept="image/png,image/jpeg,image/webp" style="flex:1;min-width:180px;margin:0;">
           </div>
-          <button class="btn btn-primary btn-block" id="stSaveBtn">💾 Save / Update Staff Member</button>
+          <button type="button" class="btn btn-primary btn-block" id="stSaveBtn">${editingEmp ? "💾 Update Staff Profile" : "➕ Add Staff Member"}</button>
+          ${
+            editingEmp
+              ? `
+                <div style="margin-top:16px;padding-top:14px;border-top:1.5px dashed #fecaca;">
+                  <div style="font-size:0.78rem;font-weight:800;color:#991b1b;margin-bottom:8px;">⚠️ Account Status &amp; Removal Controls</div>
+                  <div class="row-3">
+                    <button type="button" class="btn ${editIsActive ? "btn-amber" : "btn-green"} btn-sm" id="stFormToggleStatusBtn">${editIsActive ? "🚫 Deactivate Staff" : "🔄 Reactivate Staff"}</button>
+                    <button type="button" class="btn btn-outline btn-sm" id="stFormResetDevBtn">🔓 Reset Device Lock</button>
+                    <button type="button" class="btn btn-danger btn-sm" id="stDeleteBtn">🗑️ Delete Permanently</button>
+                  </div>
+                </div>
+              `
+              : ""
+          }
         </div>
       `;
     } else if (layer === "quotas") {
       contentHtml = `
         <div class="card">
-          <div class="card-header"><span>📊 Leave Quota & Balance Overview</span></div>
+          <div class="card-header"><span>📊 Leave Quota &amp; Balance Overview</span></div>
+          <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px;margin-bottom:12px;">
+            <div style="font-size:0.8rem;font-weight:800;color:var(--navy);margin-bottom:8px;">⚡ Set Leave Quota for All Active Staff (${activeCount})</div>
+            <div class="row-3" style="align-items:end;">
+              <div><label>PL</label><input id="bqPL" type="number" min="0" value="15" style="margin:0;"></div>
+              <div><label>CL</label><input id="bqCL" type="number" min="0" value="8" style="margin:0;"></div>
+              <div><label>SL</label><input id="bqSL" type="number" min="0" value="6" style="margin:0;"></div>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="bqApplyBtn" style="margin-top:8px;">✅ Apply to All Active Staff</button>
+          </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>PL</th><th>CL</th><th>SL</th><th>Total</th><th>Quick Edit</th></tr></thead>
+              <thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Status</th><th>PL</th><th>CL</th><th>SL</th><th>Total</th><th>Quick Edit</th></tr></thead>
               <tbody>
                 ${emps
                   .map(e => {
                     const pl = Number(e.PL ?? 0);
                     const cl = Number(e.CL ?? 0);
                     const sl = Number(e.SL ?? 0);
+                    const isAct = String(e.Status || "Active").toLowerCase() === "active";
                     return `
-                      <tr>
+                      <tr ${!isAct ? `style="opacity:0.6;"` : ""}>
                         <td><strong>${esc(e.Emp_Code)}</strong></td>
                         <td>${esc(e.Full_Name || "-")}</td>
                         <td>${esc(e.Department || "-")}</td>
+                        <td><span class="pill ${isAct ? "pill-green" : "pill-red"}">${esc(e.Status || "Active")}</span></td>
                         <td>${pl}</td><td>${cl}</td><td>${sl}</td>
                         <td><strong>${pl + cl + sl}</strong></td>
-                        <td><button class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">Adjust</button></td>
+                        <td><button type="button" class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">Adjust</button></td>
                       </tr>
                     `;
                   })
@@ -3002,19 +3044,42 @@
             </div>
           </div>
         </div>
+        <div class="card" style="margin-top:12px;">
+          <div class="card-header"><span>📱 Registered Phone Locks (${deviceLockList.length})</span></div>
+          ${
+            deviceLockList.length === 0
+              ? `<p style="color:#64748b;font-size:0.84rem;">No devices currently bound.</p>`
+              : `
+                <div class="table-wrap">
+                  <table style="min-width:100%;">
+                    <thead><tr><th>Code</th><th>Name</th><th>Device ID</th><th>Action</th></tr></thead>
+                    <tbody>
+                      ${deviceLockList.map(d => `<tr><td><strong>${esc(d.Emp_Code)}</strong></td><td>${esc(d.User_Name || "-")}</td><td style="font-size:0.74rem;color:#475569;">${esc(d.Locked_Device_ID || "-")}</td><td><button type="button" class="btn btn-outline btn-sm" data-reset-dev="${esc(d.Emp_Code)}">🔓 Reset</button></td></tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
       `;
     } else if (layer === "qr") {
+      const qrEmps = ADMIN_STATE.qrIncludeInactive
+        ? emps
+        : emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
       contentHtml = `
         <div class="card">
           <div class="card-header">
-            <span>📱 Printable Staff QR Code Badges (${emps.length})</span>
-            <button type="button" class="btn btn-dark btn-sm" id="printQrBadgesBtn">🖨️ Print All Badges</button>
+            <span>📱 Printable Staff QR Code Badges (${qrEmps.length})</span>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;margin:0;cursor:pointer;"><input type="checkbox" id="qrIncInactive" ${ADMIN_STATE.qrIncludeInactive ? "checked" : ""} style="width:auto;margin:0;"> Include Inactive</label>
+              <button type="button" class="btn btn-dark btn-sm" id="printQrBadgesBtn">🖨️ Print Badges (${qrEmps.length})</button>
+            </div>
           </div>
           <p style="font-size:0.8rem;color:#64748b;margin:0 0 12px;">
-            Print these badges for staff without smartphones. Scan using <strong>Shared Kiosk → QR + Face (40m)</strong> for instant face-verified punch!
+            Shows <strong>Active staff</strong> by default so ex-staff badges are not accidentally printed. Scan using <strong>Shared Kiosk → QR + Face (40m)</strong>.
           </p>
           <div id="qrBadgesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:12px;">
-            ${emps.map(e => {
+            ${qrEmps.map(e => {
               const code = String(e.Emp_Code || "").toUpperCase();
               const qrPayload = encodeURIComponent(`GURUKUL:${code}`);
               const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${qrPayload}`;
@@ -3038,20 +3103,27 @@
 
     box.innerHTML = `
       ${renderLayerBar("staff", [
-        { id: "directory", label: `👥 Directory (${emps.length})` },
-        { id: "form", label: "➕ Add / Edit Staff" },
+        { id: "directory", label: `👥 Active (${activeCount}) / All (${emps.length})` },
+        { id: "form", label: editingEmp ? `✏️ Edit: ${editingEmp.Emp_Code}` : "➕ Add / Edit Staff" },
         { id: "quotas", label: "🎟️ Leave Quotas" },
         { id: "security", label: `🔐 PIN Audit (${weakList.length})` },
-        { id: "qr", label: `📱 QR Badges (${emps.length})` }
+        { id: "qr", label: `📱 QR Badges (${activeCount})` }
       ])}
       ${contentHtml}
     `;
 
-    box.onclick = ev => {
+    box.onclick = async ev => {
       const layerBtn = ev.target.closest("[data-set-layer]");
       if (layerBtn) {
         const [mod, id] = layerBtn.getAttribute("data-set-layer").split(":");
+        if (id === "form" && ADMIN_STATE.layers.staff !== "form") ADMIN_STATE.editingEmpCode = "";
         ADMIN_STATE.layers[mod] = id;
+        renderAdmStaff();
+        return;
+      }
+      const qBtn = ev.target.closest("[data-st-quick]");
+      if (qBtn) {
+        ADMIN_STATE.staffStatus = qBtn.getAttribute("data-st-quick");
         renderAdmStaff();
         return;
       }
@@ -3063,10 +3135,23 @@
       }
       const editBtn = ev.target.closest("[data-staff-edit]");
       if (editBtn) {
-        const code = editBtn.getAttribute("data-staff-edit");
+        const code = String(editBtn.getAttribute("data-staff-edit") || "").toUpperCase();
+        ADMIN_STATE.editingEmpCode = code;
         ADMIN_STATE.layers.staff = "form";
         renderAdmStaff();
         prefillStaffEdit(code);
+        return;
+      }
+      const togBtn = ev.target.closest("[data-staff-toggle-status]");
+      if (togBtn) {
+        const code = togBtn.getAttribute("data-staff-toggle-status");
+        const nextSt = togBtn.getAttribute("data-next-status");
+        await toggleStaffStatusQuick(code, nextSt);
+        return;
+      }
+      const rDevBtn = ev.target.closest("[data-reset-dev]");
+      if (rDevBtn) {
+        await resetStaffDeviceLock(rDevBtn.getAttribute("data-reset-dev"));
         return;
       }
       const calBtn = ev.target.closest("[data-staff-cal]");
@@ -3077,6 +3162,29 @@
         if (typeof global.showPage === "function") global.showPage("adm-dash");
       }
     };
+
+    document.getElementById("stGoAddBtn")?.addEventListener("click", () => {
+      ADMIN_STATE.editingEmpCode = "";
+      ADMIN_STATE.layers.staff = "form";
+      renderAdmStaff();
+    });
+    document.getElementById("qrIncInactive")?.addEventListener("change", ev => {
+      ADMIN_STATE.qrIncludeInactive = ev.target.checked;
+      renderAdmStaff();
+    });
+    document.getElementById("bqApplyBtn")?.addEventListener("click", applyBulkLeaveQuotas);
+    document.getElementById("stDeleteBtn")?.addEventListener("click", () => {
+      if (editingEmp) deleteStaffPermanently(editingEmp.Emp_Code);
+    });
+    document.getElementById("stFormToggleStatusBtn")?.addEventListener("click", () => {
+      if (editingEmp) {
+        const nextSt = String(editingEmp.Status || "Active").toLowerCase() === "active" ? "Inactive" : "Active";
+        toggleStaffStatusQuick(editingEmp.Emp_Code, nextSt);
+      }
+    });
+    document.getElementById("stFormResetDevBtn")?.addEventListener("click", () => {
+      if (editingEmp) resetStaffDeviceLock(editingEmp.Emp_Code);
+    });
 
     const stSearch = document.getElementById("stSearch");
     if (stSearch) {
@@ -3164,19 +3272,35 @@
         <div><strong>Leaves Left:</strong> PL <strong>${esc(e.PL ?? 0)}</strong> • CL <strong>${esc(e.CL ?? 0)}</strong> • SL <strong>${esc(e.SL ?? 0)}</strong></div>
         <div><strong>Profile Photo:</strong> ${pUrl ? `<a href="${esc(pUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:700;">↗ Open in Google Drive</a>` : "Not uploaded yet"}</div>
       </div>
-      <div class="row-3">
-        <button class="btn btn-primary btn-sm" id="sdmEditBtn">✏️ Edit</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <button class="btn btn-primary btn-sm" id="sdmEditBtn">✏️ Edit Profile</button>
         <button class="btn btn-outline btn-sm" id="sdmCalBtn">📆 Calendar</button>
         <button class="btn btn-outline btn-sm" id="sdmSalBtn">💰 Salary</button>
+        <button class="btn btn-outline btn-sm" id="sdmResetDevBtn">🔓 Reset Device</button>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn ${String(e.Status || "Active").toLowerCase() === "active" ? "btn-amber" : "btn-green"} btn-sm" style="flex:1;" id="sdmToggleStatusBtn">${String(e.Status || "Active").toLowerCase() === "active" ? "🚫 Deactivate" : "🔄 Reactivate"}</button>
+        <button class="btn btn-danger btn-sm" style="flex:1;" id="sdmDelBtn">🗑️ Delete Staff</button>
       </div>
     `;
     modal.style.display = "flex";
     document.getElementById("sdmEditBtn")?.addEventListener("click", () => {
       modal.style.display = "none";
+      ADMIN_STATE.editingEmpCode = String(e.Emp_Code || "").toUpperCase();
       ADMIN_STATE.layers.staff = "form";
       renderAdmStaff();
       prefillStaffEdit(e.Emp_Code);
       if (typeof global.showPage === "function") global.showPage("adm-staff");
+    });
+    document.getElementById("sdmResetDevBtn")?.addEventListener("click", () => resetStaffDeviceLock(e.Emp_Code));
+    document.getElementById("sdmToggleStatusBtn")?.addEventListener("click", async () => {
+      modal.style.display = "none";
+      const nextSt = String(e.Status || "Active").toLowerCase() === "active" ? "Inactive" : "Active";
+      await toggleStaffStatusQuick(e.Emp_Code, nextSt);
+    });
+    document.getElementById("sdmDelBtn")?.addEventListener("click", async () => {
+      modal.style.display = "none";
+      await deleteStaffPermanently(e.Emp_Code);
     });
     document.getElementById("sdmCalBtn")?.addEventListener("click", () => {
       modal.style.display = "none";
@@ -3194,19 +3318,9 @@
   }
 
   function clearStaffForm() {
-    ["stCode", "stName", "stDept", "stMob", "stPin"].forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.value = "";
-    });
-    const stPhoto = document.getElementById("stPhoto");
-    if (stPhoto) stPhoto.value = "";
-    const prev = document.getElementById("stPhotoPreview");
-    if (prev) { prev.src = ""; prev.style.display = "none"; }
-    if (document.getElementById("stRole")) document.getElementById("stRole").value = "Staff";
-    if (document.getElementById("stStatus")) document.getElementById("stStatus").value = "Active";
-    if (document.getElementById("stPL")) document.getElementById("stPL").value = 15;
-    if (document.getElementById("stCL")) document.getElementById("stCL").value = 8;
-    if (document.getElementById("stSL")) document.getElementById("stSL").value = 6;
+    ADMIN_STATE.editingEmpCode = "";
+    renderAdmStaff();
+    notifyToast("🧹 Ready to add a new staff member.");
   }
 
   function prefillStaffEdit(code) {
@@ -3293,11 +3407,20 @@
       await global.clearStaffPhotoVault(empId);
     }
 
-    const res = await safePostCloud(payload, uniqueKey(`SAVE_EMP_${empId}`));
+    const saveBtn = document.getElementById("stSaveBtn");
+    const prevBtnTxt = saveBtn ? saveBtn.textContent : "";
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "⏳ Saving to Cloud..."; }
+    let res;
+    try {
+      res = await safePostCloud(payload, uniqueKey(`SAVE_EMP_${empId}`), false);
+    } finally {
+      if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = prevBtnTxt; }
+    }
     if (res.ok) {
+      const wasActive = existing ? String(existing.Status || "Active").toLowerCase() === "active" : false;
+      const nowActive = String(status || "Active").toLowerCase() === "active";
       const finalPhotoUrl = res.photoUrl || (existing && existing.Photo_URL) || "";
       if (photoBase64 && typeof global.saveStaffPhotoVault === "function") {
-        // Save fresh base64 with new Drive URL versionToken & null descriptor so AI recomputes 128D cleanly
         await global.saveStaffPhotoVault(empId, photoBase64, finalPhotoUrl, null);
       }
       if (!Array.isArray(cloud().employees)) cloud().employees = [];
@@ -3308,15 +3431,154 @@
       };
       if (existing) Object.assign(existing, record);
       else cloud().employees.push(record);
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+
+      // Context-accurate popup message!
+      let popTitle = "✏️ Staff Profile Updated!";
+      let popMsg = `<p><strong>${esc(fullName)}</strong> (${esc(empId)}) details updated.</p>`;
+      if (!existing) {
+        popTitle = "➕ New Staff Added!";
+        popMsg = `<p><strong>${esc(fullName)}</strong> (${esc(empId)}) added as <strong>${esc(status)}</strong>.</p>`;
+      } else if (wasActive && !nowActive) {
+        popTitle = "🚫 Staff Deactivated (Inactive)!";
+        popMsg = `<p><strong>${esc(fullName)}</strong> (${esc(empId)}) is now <strong>Inactive</strong>. Login &amp; punch are blocked; past records remain safe.</p>`;
+      } else if (!wasActive && nowActive) {
+        popTitle = "🔄 Staff Reactivated (Active)!";
+        popMsg = `<p><strong>${esc(fullName)}</strong> (${esc(empId)}) is now <strong>Active</strong> again and can punch attendance.</p>`;
+      }
 
       logLocalAudit("UPSERT_EMPLOYEE", `${empId} (${fullName}, Role=${role}, Status=${status})`);
-      notifyPopup("✅ Staff Saved!", `<p><strong>${esc(fullName)}</strong> (${esc(empId)}) saved securely.</p>`);
+      ADMIN_STATE.editingEmpCode = "";
+      ADMIN_STATE.staffStatus = nowActive ? "Active" : "Inactive";
+      notifyPopup(popTitle, popMsg);
       ADMIN_STATE.layers.staff = "directory";
       renderAdmStaff();
       renderAdmDashboard();
       renderAdmSettings();
     } else {
       notifyToast(`❌ Could not save staff: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  async function toggleStaffStatusQuick(code, nextStatus) {
+    const emp = findEmployeeSafe(code);
+    if (!emp) return;
+    const isDeact = nextStatus === "Inactive";
+    const ok = await confirmCriticalAction(
+      isDeact ? "Deactivate Staff" : "Reactivate Staff",
+      isDeact
+        ? `Mark ${emp.Full_Name} (${emp.Emp_Code}) as INACTIVE? Login & punch will be blocked immediately (past attendance stays safe).`
+        : `Reactivate ${emp.Full_Name} (${emp.Emp_Code}) as ACTIVE?`,
+      isDeact
+    );
+    if (!ok) return;
+
+    const prevStatus = emp.Status;
+    emp.Status = nextStatus;
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+    renderAdmStaff();
+    renderAdmDashboard();
+    notifyToast(isDeact ? `⏳ Deactivating ${emp.Emp_Code}...` : `⏳ Activating ${emp.Emp_Code}...`);
+
+    const res = await safePostCloud({ action: "UPDATE_EMPLOYEE", empId: emp.Emp_Code, status: nextStatus }, uniqueKey(`STAT_${emp.Emp_Code}_${nextStatus}`), false);
+    if (res.ok) {
+      logLocalAudit(isDeact ? "STAFF_DEACTIVATED" : "STAFF_ACTIVATED", `${emp.Emp_Code} (${emp.Full_Name})`);
+      notifyPopup(
+        isDeact ? "🚫 Staff Deactivated (Inactive)" : "🔄 Staff Reactivated (Active)",
+        `<p><strong>${esc(emp.Full_Name)}</strong> (${esc(emp.Emp_Code)}) is now <strong>${esc(nextStatus)}</strong>.</p>`
+      );
+      if (ADMIN_STATE.editingEmpCode === String(emp.Emp_Code).toUpperCase()) {
+        ADMIN_STATE.editingEmpCode = "";
+        ADMIN_STATE.layers.staff = "directory";
+      }
+      renderAdmStaff();
+    } else {
+      emp.Status = prevStatus;
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      renderAdmStaff();
+      renderAdmDashboard();
+      notifyToast(`❌ Status update failed: ${res.error || "Unknown error"}`);
+    }
+  }
+
+  async function deleteStaffPermanently(code) {
+    const emp = findEmployeeSafe(code);
+    if (!emp) return;
+    const ok = await confirmCriticalAction(
+      "Delete Staff Permanently",
+      `Permanently DELETE ${emp.Full_Name} (${emp.Emp_Code}) from Employees, Salary Master & Device Lock? This cannot be undone!`,
+      true
+    );
+    if (!ok) return;
+    const deleteHistory = confirm(
+      `Do you also want to DELETE all past Attendance_Logs for ${emp.Full_Name} (${emp.Emp_Code})?\n\n• Click OK = Delete staff + ALL past attendance\n• Click Cancel = Delete staff ONLY (keep past attendance for salary/audit records)`
+    );
+
+    notifyToast(`⏳ Permanently deleting ${emp.Emp_Code}...`);
+    const res = await safePostCloud({ action: "DELETE_EMPLOYEE", empId: emp.Emp_Code, deleteHistory }, uniqueKey(`DEL_EMP_${emp.Emp_Code}`), false);
+    if (res.ok) {
+      const codeU = String(emp.Emp_Code || "").toUpperCase();
+      cloud().employees = (cloud().employees || []).filter(e => String(e.Emp_Code || "").toUpperCase() !== codeU);
+      cloud().salaryMaster = (cloud().salaryMaster || []).filter(s => String(s.Emp_Code || "").toUpperCase() !== codeU);
+      cloud().deviceLocks = (cloud().deviceLocks || []).filter(d => String(d.Emp_Code || "").toUpperCase() !== codeU);
+      if (deleteHistory) {
+        cloud().attendance = (cloud().attendance || []).filter(a => String(a.Emp_Code || "").toUpperCase() !== codeU);
+      }
+      if (typeof global.clearStaffPhotoVault === "function") await global.clearStaffPhotoVault(codeU);
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      ADMIN_STATE.editingEmpCode = "";
+      ADMIN_STATE.layers.staff = "directory";
+      logLocalAudit("STAFF_DELETED", `${codeU} (${emp.Full_Name})`);
+      notifyPopup(
+        "🗑️ Staff Permanently Deleted",
+        `<p><strong>${esc(emp.Full_Name)}</strong> (${esc(codeU)}) has been removed permanently.${deleteHistory ? " Past attendance logs were also deleted." : " Past attendance logs were preserved for audit."}</p>`
+      );
+      renderAdmStaff();
+      renderAdmDashboard();
+      renderAdmReports();
+    } else {
+      notifyToast(`❌ Delete failed: ${res.error || "Deploy latest Code.gs first"}`);
+    }
+  }
+
+  async function resetStaffDeviceLock(code) {
+    const empId = String(code || "").toUpperCase().trim();
+    if (!empId) return;
+    if (!confirm(`Reset registered phone lock for ${empId}? They will be able to bind a new phone on next punch.`)) return;
+    const res = await safePostCloud({ action: "RESET_DEVICE_LOCK", empId }, uniqueKey(`RST_DEV_${empId}`), false);
+    if (res.ok) {
+      cloud().deviceLocks = (cloud().deviceLocks || []).filter(d => String(d.Emp_Code || "").toUpperCase() !== empId);
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      notifyToast(`🔓 Device lock reset for ${empId}.`);
+      renderAdmStaff();
+      renderAdmSettings();
+    } else {
+      notifyToast(`❌ ${res.error || "No active device lock found"}`);
+    }
+  }
+
+  async function applyBulkLeaveQuotas() {
+    const pl = Math.max(0, Number(document.getElementById("bqPL")?.value ?? 15));
+    const cl = Math.max(0, Number(document.getElementById("bqCL")?.value ?? 8));
+    const sl = Math.max(0, Number(document.getElementById("bqSL")?.value ?? 6));
+    const ok = await confirmCriticalAction(
+      "Bulk Update Leave Quotas",
+      `Set PL=${pl}, CL=${cl}, SL=${sl} for ALL Active staff members?`,
+      false
+    );
+    if (!ok) return;
+    const res = await safePostCloud({ action: "BULK_SET_LEAVE_QUOTAS", pl, cl, sl }, uniqueKey("BULK_QUOTAS"), false);
+    if (res.ok) {
+      (cloud().employees || []).forEach(e => {
+        if (String(e.Status || "Active").toLowerCase() === "active") {
+          e.PL = pl; e.CL = cl; e.SL = sl;
+        }
+      });
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      notifyPopup("✅ Leave Quotas Updated!", `<p>Applied <strong>PL: ${pl}, CL: ${cl}, SL: ${sl}</strong> to all Active staff.</p>`);
+      renderAdmStaff();
+    } else {
+      notifyToast(`❌ Bulk update failed: ${res.error || "Deploy latest Code.gs first"}`);
     }
   }
 
