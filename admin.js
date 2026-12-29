@@ -54,6 +54,9 @@
     historyQuery: "",
     historyPriority: "ALL",
     holidayYear: new Date().getFullYear(),
+    holidayQuery: "",
+    holidayCatFilter: "ALL",
+    holidayEdit: null, // { holId, oldDate, title, category }
     reportYear: new Date().getFullYear(),
     reportMonth: new Date().getMonth() + 1, // 1..12 or 0 for Full Year
     reportDept: "ALL",
@@ -3649,38 +3652,171 @@
   }
 
   // ------------------------------------------------------------------------
-  // 7. MODULE 6: HOLIDAY & YEAR CALENDAR MANAGER (3 LAYERS)
+  // 7. MODULE 6: HIGH-CLASS HOLIDAY & YEAR CALENDAR MANAGER
   // ------------------------------------------------------------------------
+  function normalizeHolidayEntry(h) {
+    let dStr = normDate(h.Date);
+    let title = String(h.Title || h.Name || "").trim();
+    let shifted = false;
+    // Detect legacy shifted sheet row where Date landed inside Title column
+    if (!dStr && title) {
+      const maybe = normDate(title);
+      if (maybe && /^\d{4}-\d{2}-\d{2}$/.test(maybe)) {
+        dStr = maybe;
+        title = maybe.endsWith("-12-25") ? "Christmas" : "School Holiday";
+        shifted = true;
+      }
+    }
+    const cat = String(h.Category || "School Holiday").trim() || "School Holiday";
+    return { raw: h, holId: String(h.Hol_ID || "").trim(), date: dStr, title: title || "School Holiday", category: cat, shifted };
+  }
+
+  function formatPrettyHolidayDate(dateStr) {
+    if (!dateStr) return { short: "—", weekday: "" };
+    const d = new Date(dateStr + "T00:00:00");
+    if (Number.isNaN(d.getTime())) return { short: dateStr, weekday: "" };
+    return {
+      short: `${String(d.getDate()).padStart(2, "0")} ${MONTH_NAMES[d.getMonth()].slice(0, 3)} ${d.getFullYear()}`,
+      weekday: WEEKDAYS[d.getDay()]
+    };
+  }
+
+  function holidayCatBadge(cat) {
+    const c = String(cat || "").toLowerCase();
+    if (c.includes("national")) return `<span class="pill pill-blue">${esc(cat)}</span>`;
+    if (c.includes("festival")) return `<span class="pill pill-amber">${esc(cat)}</span>`;
+    if (c.includes("vacation")) return `<span class="pill pill-purple">${esc(cat)}</span>`;
+    if (c.includes("optional")) return `<span class="pill pill-green">${esc(cat)}</span>`;
+    return `<span class="pill pill-blue">${esc(cat)}</span>`;
+  }
+
   function renderAdmHolidays() {
     const box = document.getElementById("page-adm-holidays");
     if (!box) return;
 
     const layer = ADMIN_STATE.layers.holidays;
-    const holidays = (cloud().holidays || []).slice().sort((a, b) => String(a.Date || "").localeCompare(String(b.Date || "")));
+    const allNorm = (cloud().holidays || [])
+      .map(normalizeHolidayEntry)
+      .sort((a, b) => String(a.date || "9999").localeCompare(String(b.date || "9999")));
     const years = getAvailableYears();
+    const selYear = ADMIN_STATE.holidayYear;
+    const today = todayStr();
+
+    const yearList = selYear === 0 ? allNorm : allNorm.filter(h => h.date && h.date.startsWith(String(selYear)));
+    const natCount = yearList.filter(h => h.category.toLowerCase().includes("national") || h.category.toLowerCase().includes("festival")).length;
+    const vacCount = yearList.filter(h => h.category.toLowerCase().includes("vacation")).length;
+    const shiftedCount = allNorm.filter(h => h.shifted).length;
+    const upcoming = allNorm.find(h => h.date && h.date >= today) || null;
+    const upcomingSub = (() => {
+      if (!upcoming) return "None upcoming";
+      const diff = Math.round((new Date(upcoming.date + "T00:00:00") - new Date(today + "T00:00:00")) / 86400000);
+      const pretty = formatPrettyHolidayDate(upcoming.date).short;
+      return diff === 0 ? `Today (${pretty})` : `In ${diff}d • ${pretty}`;
+    })();
+
+    const editing = ADMIN_STATE.holidayEdit;
+    const q = String(ADMIN_STATE.holidayQuery || "").trim().toLowerCase();
+    const catF = ADMIN_STATE.holidayCatFilter || "ALL";
+    const visibleList = yearList.filter(h => {
+      if (catF !== "ALL" && h.category !== catF) return false;
+      if (q && !`${h.date} ${h.title} ${h.category}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const kpiHtml = `
+      <div class="stats-row" style="margin-bottom:14px;">
+        <div class="stat-card" style="border-left-color:var(--blue);"><h3>${yearList.length}</h3><p>Total Holidays (${selYear === 0 ? "All" : selYear})</p></div>
+        <div class="stat-card" style="border-left-color:var(--green);"><h3 style="font-size:1.1rem;">${esc(upcoming ? upcoming.title : "—")}</h3><p>${esc(upcomingSub)}</p></div>
+        <div class="stat-card" style="border-left-color:var(--amber);"><h3>${natCount}</h3><p>National &amp; Festival</p></div>
+        <div class="stat-card" style="border-left-color:var(--purple);"><h3>${vacCount}</h3><p>Vacation Days</p></div>
+      </div>
+      ${shiftedCount > 0 ? `<div class="card" style="background:#fef3c7;border-color:#f59e0b;color:#92400e;font-size:0.82rem;font-weight:700;padding:10px 14px;margin-bottom:12px;">⚠️ ${shiftedCount} old holiday row(s) had a date shifted into the Title column. Click <strong>Edit</strong> → <strong>Update</strong> (or run <em>🏫 Gurukul Payroll → Repair Holidays Sheet</em>) so payroll counts it properly as Paid Holiday!</div>` : ""}
+    `;
 
     let contentHtml = "";
     if (layer === "manage") {
+      const formFrom = editing ? editing.oldDate : today;
+      const formTo = editing ? editing.oldDate : "";
+      const formTitle = editing ? editing.title : "";
+      const formCat = editing ? editing.category : "School Holiday";
       contentHtml = `
+        ${kpiHtml}
         <div class="grid-2">
           <div class="card">
-            <div class="card-header"><span>➕ Add School Holiday</span></div>
-            <label>Date</label>
-            <input type="date" id="holDate" value="${esc(todayStr())}">
-            <label>Holiday / Festival Name</label>
-            <input id="holTitle" placeholder="Example: Diwali Break / Republic Day">
-            <button class="btn btn-primary btn-block" id="holSaveBtn">🎉 Save Holiday</button>
+            <div class="card-header">
+              <span>${editing ? "✏️ Edit School Holiday" : "➕ Add Holiday / Vacation Range"}</span>
+              ${editing ? `<button type="button" class="btn btn-outline btn-sm" id="holCancelEditBtn">Cancel</button>` : ""}
+            </div>
+            <div class="row-2">
+              <div>
+                <label>${editing ? "Date *" : "From Date *"}</label>
+                <input type="date" id="holDate" value="${esc(formFrom)}">
+              </div>
+              <div>
+                <label>To Date ${editing ? "(single)" : "(optional range)"}</label>
+                <input type="date" id="holToDate" value="${esc(formTo)}" ${editing ? "disabled" : ""}>
+              </div>
+            </div>
+            <div id="holRangeHint" style="font-size:0.74rem;color:#0369a1;font-weight:700;margin:-4px 0 8px;"></div>
+            <label>Holiday / Festival Name *</label>
+            <input id="holTitle" value="${esc(formTitle)}" placeholder="Example: Diwali Vacation / Republic Day">
+            <label>Category</label>
+            <select id="holCategory">
+              ${["National", "Festival", "School Vacation", "School Holiday", "Optional / Staff Only"]
+                .map(c => `<option value="${c}" ${formCat === c ? "selected" : ""}>${c}</option>`)
+                .join("")}
+            </select>
+            <button type="button" class="btn btn-primary btn-block" id="holSaveBtn">${editing ? "💾 Update Holiday" : "🎉 Save Holiday"}</button>
+            <p style="font-size:0.72rem;color:#64748b;margin:8px 0 0;">
+              💡 Declared holidays show as <strong>H (Paid Holiday)</strong> on Admin &amp; Staff calendars — no salary cut on these dates.
+            </p>
           </div>
           <div class="card">
-            <div class="card-header"><span>📋 Declared Holidays (${holidays.length})</span></div>
-            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+            <div class="card-header">
+              <span>📋 Declared Holidays (${visibleList.length})</span>
+              <select id="holYearSel" style="width:auto;margin:0;padding:5px 10px;font-size:0.78rem;">
+                <option value="0" ${selYear === 0 ? "selected" : ""}>All Years</option>
+                ${years.map(y => `<option value="${y}" ${selYear === y ? "selected" : ""}>Year ${y}</option>`).join("")}
+              </select>
+            </div>
+            <div class="adm-toolbar" style="margin-bottom:8px;">
+              <input id="holSearch" placeholder="🔍 Search holiday..." value="${esc(ADMIN_STATE.holidayQuery)}">
+              <select id="holCatFilter">
+                <option value="ALL" ${catF === "ALL" ? "selected" : ""}>All Categories</option>
+                <option value="National" ${catF === "National" ? "selected" : ""}>National</option>
+                <option value="Festival" ${catF === "Festival" ? "selected" : ""}>Festival</option>
+                <option value="School Vacation" ${catF === "School Vacation" ? "selected" : ""}>School Vacation</option>
+                <option value="School Holiday" ${catF === "School Holiday" ? "selected" : ""}>School Holiday</option>
+                <option value="Optional / Staff Only" ${catF === "Optional / Staff Only" ? "selected" : ""}>Optional</option>
+              </select>
+            </div>
+            <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
               <table style="min-width:100%;">
-                <thead><tr><th>Date</th><th>Holiday Name</th><th>Action</th></tr></thead>
+                <thead><tr><th>Date</th><th>Holiday Name</th><th>Category</th><th>Action</th></tr></thead>
                 <tbody>
                   ${
-                    holidays.length === 0
-                      ? `<tr><td colspan="3" style="text-align:center;color:#64748b;">No holidays declared yet.</td></tr>`
-                      : holidays.map(h => `<tr><td><strong>${esc(h.Date)}</strong></td><td>${esc(h.Title || h.Name || "-")}</td><td><button class="btn btn-danger btn-sm" data-del-hol="${esc(h.Date)}">🗑️</button></td></tr>`).join("")
+                    visibleList.length === 0
+                      ? `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:18px;">No holidays found for this filter.</td></tr>`
+                      : visibleList
+                          .map((h, i) => {
+                            const fmt = formatPrettyHolidayDate(h.date);
+                            const rawIdx = allNorm.indexOf(h);
+                            return `
+                              <tr ${h.shifted ? `style="background:#fffbeb;"` : ""}>
+                                <td style="white-space:nowrap;">
+                                  <strong>${esc(fmt.short)}</strong>
+                                  <div style="font-size:0.7rem;color:#64748b;">${esc(fmt.weekday || "")} ${h.shifted ? `<span style="color:#b45309;font-weight:700;">• Shifted Row</span>` : ""}</div>
+                                </td>
+                                <td><strong>${esc(h.title)}</strong></td>
+                                <td>${holidayCatBadge(h.category)}</td>
+                                <td style="white-space:nowrap;">
+                                  <button type="button" class="btn btn-outline btn-sm" data-edit-hol="${rawIdx}" title="Edit">✏️</button>
+                                  <button type="button" class="btn btn-danger btn-sm" data-del-hol="${rawIdx}" title="Delete">🗑️</button>
+                                </td>
+                              </tr>
+                            `;
+                          })
+                          .join("")
                   }
                 </tbody>
               </table>
@@ -3688,59 +3824,53 @@
           </div>
         </div>
       `;
-    } else if (layer === "timeline") {
-      const yHol = holidays.filter(h => String(h.Date || "").startsWith(String(ADMIN_STATE.holidayYear)));
+    } else {
+      const y = selYear === 0 ? new Date().getFullYear() : selYear;
+      const presets = [
+        { date: `${y}-01-14`, title: "Makar Sankranti / Uttarayan", category: "Festival" },
+        { date: `${y}-01-26`, title: "Republic Day", category: "National" },
+        { date: `${y}-03-04`, title: "Holi / Dhuleti", category: "Festival" },
+        { date: `${y}-03-27`, title: "Ram Navami / Swaminarayan Jayanti", category: "Festival" },
+        { date: `${y}-08-15`, title: "Independence Day", category: "National" },
+        { date: `${y}-08-28`, title: "Raksha Bandhan", category: "Festival" },
+        { date: `${y}-09-04`, title: "Janmashtami", category: "Festival" },
+        { date: `${y}-10-02`, title: "Gandhi Jayanti", category: "National" },
+        { date: `${y}-10-20`, title: "Dussehra (Vijayadashami)", category: "Festival" },
+        { date: `${y}-11-08`, title: "Diwali", category: "Festival" },
+        { date: `${y}-11-09`, title: "Gujarati New Year (Bestu Varas)", category: "Festival" },
+        { date: `${y}-12-25`, title: "Christmas", category: "National" }
+      ];
+      const missingFixed = presets.filter(p => p.category === "National" && !allNorm.some(h => h.date === p.date));
       contentHtml = `
+        ${kpiHtml}
         <div class="card">
           <div class="card-header">
-            <span>🗓️ Yearly Holiday Timeline (${ADMIN_STATE.holidayYear})</span>
-            <select id="holYearSel" style="width:auto;margin:0;">
-              ${years.map(y => `<option value="${y}" ${ADMIN_STATE.holidayYear === y ? "selected" : ""}>Year ${y}</option>`).join("")}
-            </select>
+            <span>⚡ National &amp; Gujarat / Gurukul Holiday Presets (${y})</span>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <select id="holYearSel" style="width:auto;margin:0;padding:5px 10px;font-size:0.78rem;">
+                ${years.map(yr => `<option value="${yr}" ${y === yr ? "selected" : ""}>Year ${yr}</option>`).join("")}
+              </select>
+              ${missingFixed.length > 0 ? `<button type="button" class="btn btn-primary btn-sm" id="holAddAllFixedBtn">+ Add All Fixed National (${missingFixed.length})</button>` : ""}
+            </div>
           </div>
-          ${
-            yHol.length === 0
-              ? `<p style="color:#64748b;font-size:0.84rem;">No holidays recorded for ${ADMIN_STATE.holidayYear}.</p>`
-              : `
-                <div class="table-wrap">
-                  <table>
-                    <thead><tr><th>Month</th><th>Date</th><th>Weekday</th><th>Holiday</th></tr></thead>
-                    <tbody>
-                      ${yHol
-                        .map(h => {
-                          const d = new Date(normDate(h.Date) + "T00:00:00");
-                          const mName = Number.isNaN(d.getTime()) ? "-" : MONTH_NAMES[d.getMonth()];
-                          const wName = Number.isNaN(d.getTime()) ? "-" : WEEKDAYS[d.getDay()];
-                          return `<tr><td>${esc(mName)}</td><td><strong>${esc(h.Date)}</strong></td><td>${esc(wName)}</td><td>${esc(h.Title || h.Name || "-")}</td></tr>`;
-                        })
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-              `
-          }
-        </div>
-      `;
-    } else {
-      const y = ADMIN_STATE.holidayYear;
-      const presets = [
-        { date: `${y}-01-26`, title: "Republic Day" },
-        { date: `${y}-08-15`, title: "Independence Day" },
-        { date: `${y}-10-02`, title: "Gandhi Jayanti" },
-        { date: `${y}-12-25`, title: "Christmas" }
-      ];
-      contentHtml = `
-        <div class="card" style="max-width:650px;">
-          <div class="card-header"><span>⚡ Fixed National Holiday Presets (${y})</span></div>
-          <p style="font-size:0.82rem;color:#64748b;">Quickly populate standard annual fixed-date holidays for year ${y}:</p>
+          <p style="font-size:0.8rem;color:#64748b;margin:0 0 10px;">
+            Fixed national dates are ready for 1-click add. Festival dates can be adjusted right here before clicking <strong>+ Add</strong>!
+          </p>
           <div class="table-wrap">
             <table style="min-width:100%;">
-              <thead><tr><th>Date</th><th>Title</th><th>Action</th></tr></thead>
+              <thead><tr><th>Date (Editable)</th><th>Holiday / Festival</th><th>Category</th><th>Action</th></tr></thead>
               <tbody>
                 ${presets
-                  .map(p => {
-                    const exists = holidays.some(h => normDate(h.Date) === p.date);
-                    return `<tr><td><strong>${p.date}</strong></td><td>${esc(p.title)}</td><td>${exists ? `<span class="adm-badge-ok">Added</span>` : `<button class="btn btn-outline btn-sm" data-preset-hol="${p.date}|${esc(p.title)}">+ Add</button>`}</td></tr>`;
+                  .map((p, idx) => {
+                    const exists = allNorm.some(h => h.date === p.date || h.title.toLowerCase() === p.title.toLowerCase());
+                    return `
+                      <tr>
+                        <td><input type="date" id="holPreDate_${idx}" value="${p.date}" style="margin:0;padding:5px 8px;width:155px;font-size:0.8rem;" ${exists ? "disabled" : ""}></td>
+                        <td><strong>${esc(p.title)}</strong></td>
+                        <td>${holidayCatBadge(p.category)}</td>
+                        <td>${exists ? `<span class="adm-badge-ok">✅ Added</span>` : `<button type="button" class="btn btn-outline btn-sm" data-preset-idx="${idx}" data-preset-title="${esc(p.title)}" data-preset-cat="${esc(p.category)}">+ Add</button>`}</td>
+                      </tr>
+                    `;
                   })
                   .join("")}
               </tbody>
@@ -3752,11 +3882,14 @@
 
     box.innerHTML = `
       ${renderLayerBar("holidays", [
-        { id: "manage", label: `🎉 Holidays (${holidays.length})` },
-        { id: "presets", label: "⚡ Annual Presets" }
+        { id: "manage", label: `🎉 Holidays (${allNorm.length})` },
+        { id: "presets", label: "⚡ Gujarat & National Presets" }
       ])}
       ${contentHtml}
     `;
+
+    // Store normalized list for safe O(1) button lookups
+    ADMIN_STATE._holNormList = allNorm;
 
     box.onclick = async ev => {
       const layerBtn = ev.target.closest("[data-set-layer]");
@@ -3766,55 +3899,149 @@
         renderAdmHolidays();
         return;
       }
-      const delBtn = ev.target.closest("[data-del-hol]");
-      if (delBtn) {
-        await deleteSchoolHoliday(delBtn.getAttribute("data-del-hol"));
+      const editBtn = ev.target.closest("[data-edit-hol]");
+      if (editBtn) {
+        const h = (ADMIN_STATE._holNormList || [])[Number(editBtn.getAttribute("data-edit-hol"))];
+        if (h) {
+          ADMIN_STATE.holidayEdit = { holId: h.holId, oldDate: h.date, title: h.title, category: h.category };
+          renderAdmHolidays();
+          document.getElementById("holTitle")?.focus();
+        }
         return;
       }
-      const preBtn = ev.target.closest("[data-preset-hol]");
+      const delBtn = ev.target.closest("[data-del-hol]");
+      if (delBtn) {
+        const h = (ADMIN_STATE._holNormList || [])[Number(delBtn.getAttribute("data-del-hol"))];
+        if (h) await deleteSchoolHoliday(h);
+        return;
+      }
+      const preBtn = ev.target.closest("[data-preset-idx]");
       if (preBtn) {
-        const [date, title] = preBtn.getAttribute("data-preset-hol").split("|");
-        await saveHolidayRecord(date, title);
+        const idx = preBtn.getAttribute("data-preset-idx");
+        const dateInp = document.getElementById("holPreDate_" + idx);
+        const dt = dateInp ? dateInp.value : "";
+        const tt = preBtn.getAttribute("data-preset-title");
+        const ct = preBtn.getAttribute("data-preset-cat") || "Festival";
+        if (dt && tt) await saveHolidayRecord({ fromDate: dt, toDate: dt, title: tt, category: ct });
       }
     };
 
-    const saveBtn = document.getElementById("holSaveBtn");
-    if (saveBtn) saveBtn.addEventListener("click", addSchoolHoliday);
-    const ySel = document.getElementById("holYearSel");
-    if (ySel) ySel.addEventListener("change", ev => { ADMIN_STATE.holidayYear = Number(ev.target.value); renderAdmHolidays(); });
+    const updateRangeHint = () => {
+      const f = document.getElementById("holDate")?.value || "";
+      const t = document.getElementById("holToDate")?.value || "";
+      const hEl = document.getElementById("holRangeHint");
+      if (!hEl) return;
+      if (!f || !t || t === f) { hEl.textContent = ""; return; }
+      if (t < f) { hEl.style.color = "#dc2626"; hEl.textContent = "⚠️ To Date must be on or after From Date."; return; }
+      const days = Math.round((new Date(t + "T00:00:00") - new Date(f + "T00:00:00")) / 86400000) + 1;
+      hEl.style.color = "#0369a1";
+      hEl.textContent = `📅 ${days} day(s) will be added together as paid holiday/vacation.`;
+    };
+
+    document.getElementById("holDate")?.addEventListener("change", updateRangeHint);
+    document.getElementById("holToDate")?.addEventListener("change", updateRangeHint);
+    document.getElementById("holSaveBtn")?.addEventListener("click", addSchoolHoliday);
+    document.getElementById("holCancelEditBtn")?.addEventListener("click", () => { ADMIN_STATE.holidayEdit = null; renderAdmHolidays(); });
+    document.getElementById("holYearSel")?.addEventListener("change", ev => { ADMIN_STATE.holidayYear = Number(ev.target.value); renderAdmHolidays(); });
+    document.getElementById("holCatFilter")?.addEventListener("change", ev => { ADMIN_STATE.holidayCatFilter = ev.target.value; renderAdmHolidays(); });
+    document.getElementById("holSearch")?.addEventListener("input", ev => { ADMIN_STATE.holidayQuery = ev.target.value; renderAdmHolidays(); restoreInputFocus("holSearch"); });
+    document.getElementById("holAddAllFixedBtn")?.addEventListener("click", async () => {
+      const y = selYear === 0 ? new Date().getFullYear() : selYear;
+      const fixed = [
+        { date: `${y}-01-26`, title: "Republic Day", category: "National" },
+        { date: `${y}-08-15`, title: "Independence Day", category: "National" },
+        { date: `${y}-10-02`, title: "Gandhi Jayanti", category: "National" },
+        { date: `${y}-12-25`, title: "Christmas", category: "National" }
+      ];
+      for (const p of fixed) {
+        if (!allNorm.some(h => h.date === p.date)) {
+          await saveHolidayRecord({ fromDate: p.date, toDate: p.date, title: p.title, category: p.category }, true);
+        }
+      }
+      notifyToast(`✅ Fixed national holidays added for ${y}!`);
+      renderAdmHolidays();
+    });
   }
 
-  async function saveHolidayRecord(date, title) {
-    const res = await safePostCloud({ action: "ADD_HOLIDAY", date, title }, uniqueKey(`HOL_${date}`));
+  async function saveHolidayRecord(opts, silent = false) {
+    const fromDate = opts.fromDate || opts.date || "";
+    const toDate = opts.toDate || fromDate;
+    const title = String(opts.title || "").trim();
+    const category = String(opts.category || "School Holiday").trim();
+    const oldDate = opts.oldDate || "";
+    const holId = opts.holId || "";
+
+    const res = await safePostCloud(
+      { action: "ADD_HOLIDAY", date: fromDate, fromDate, toDate, title, category, oldDate, holId },
+      uniqueKey(`HOL_${fromDate}_${toDate}_${Date.now()}`),
+      false
+    );
     if (res.ok) {
       if (!Array.isArray(cloud().holidays)) cloud().holidays = [];
-      cloud().holidays.push({ Date: date, Title: title });
-      logLocalAudit("ADD_HOLIDAY", `${date}: ${title}`);
-      notifyToast(`✅ Holiday saved: ${date} (${title})`);
-      renderAdmHolidays();
-    } else {
+      if (holId || oldDate) {
+        const hit = cloud().holidays.find(h => (holId && String(h.Hol_ID || "") === holId) || (oldDate && normDate(h.Date) === oldDate));
+        if (hit) {
+          hit.Date = fromDate;
+          hit.Title = title;
+          hit.Category = category;
+        } else {
+          cloud().holidays.push({ Hol_ID: res.data?.holId || `HOL-${Date.now()}`, Date: fromDate, Title: title, Category: category });
+        }
+      } else {
+        const dates = (res.data && Array.isArray(res.data.dates)) ? res.data.dates : [fromDate];
+        dates.forEach(dStr => {
+          const ex = cloud().holidays.find(h => normDate(h.Date) === dStr);
+          if (ex) { ex.Title = title; ex.Category = category; }
+          else cloud().holidays.push({ Hol_ID: `HOL-${Date.now()}-${dStr}`, Date: dStr, Title: title, Category: category });
+        });
+      }
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      ADMIN_STATE.holidayEdit = null;
+      logLocalAudit(oldDate ? "HOLIDAY_UPDATED" : "ADD_HOLIDAY", `${fromDate}${toDate !== fromDate ? " → " + toDate : ""}: ${title}`);
+      if (!silent) {
+        notifyToast(`✅ Holiday saved: ${title} (${fromDate}${toDate !== fromDate ? " → " + toDate : ""})`);
+        renderAdmHolidays();
+        renderAdmDashboard();
+      }
+    } else if (!silent) {
       notifyToast(`❌ Failed to save holiday: ${res.error || "Unknown error"}`);
     }
   }
 
   async function addSchoolHoliday() {
-    const date = document.getElementById("holDate").value;
-    const title = document.getElementById("holTitle").value.trim();
-    if (!date || !title) return alert("Please enter both Date and Holiday Name.");
-    const exists = (cloud().holidays || []).some(h => normDate(h.Date) === date);
-    if (exists && !confirm(`A holiday already exists on ${date}. Add anyway?`)) return;
-    await saveHolidayRecord(date, title);
+    const fromDate = document.getElementById("holDate")?.value || "";
+    const toDate = document.getElementById("holToDate")?.value || fromDate;
+    const title = document.getElementById("holTitle")?.value.trim() || "";
+    const category = document.getElementById("holCategory")?.value || "School Holiday";
+    if (!fromDate || !title) return alert("Please enter both Date and Holiday Name.");
+    if (toDate && toDate < fromDate) return alert("To Date cannot be before From Date.");
+    const editing = ADMIN_STATE.holidayEdit;
+    await saveHolidayRecord({
+      fromDate,
+      toDate: editing ? fromDate : (toDate || fromDate),
+      title,
+      category,
+      oldDate: editing ? editing.oldDate : "",
+      holId: editing ? editing.holId : ""
+    });
   }
 
-  async function deleteSchoolHoliday(date) {
-    const ok = await confirmCriticalAction("Delete Holiday", `Remove holiday on ${date}?`, false);
+  async function deleteSchoolHoliday(h) {
+    const label = `${h.title} (${h.date || "shifted row"})`;
+    const ok = await confirmCriticalAction("Delete Holiday", `Remove holiday: ${label}?`, false);
     if (!ok) return;
-    const res = await safePostCloud({ action: "DELETE_HOLIDAY", date }, uniqueKey(`DEL_HOL_${date}`));
+    const res = await safePostCloud(
+      { action: "DELETE_HOLIDAY", holId: h.holId, date: h.date, title: h.raw?.Title || h.title },
+      uniqueKey(`DEL_HOL_${h.holId || h.date || Date.now()}`),
+      false
+    );
     if (res.ok) {
-      cloud().holidays = (cloud().holidays || []).filter(h => String(h.Date) !== String(date));
-      logLocalAudit("DELETE_HOLIDAY", date);
-      notifyToast(`🗑️ Holiday ${date} deleted.`);
+      cloud().holidays = (cloud().holidays || []).filter(item => item !== h.raw);
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      logLocalAudit("DELETE_HOLIDAY", label);
+      notifyToast(`🗑️ Holiday deleted: ${h.title}`);
       renderAdmHolidays();
+      renderAdmDashboard();
     } else {
       notifyToast(`❌ Could not delete holiday: ${res.error || "Backend handler required"}`);
     }
