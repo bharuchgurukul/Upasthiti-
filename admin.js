@@ -1217,8 +1217,10 @@
     const leaves = cloud().leaves || [];
     const missed = cloud().missedPunch || [];
     const activeEmps = emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
+    const activeCodeSet = new Set(activeEmps.map(e => String(e.Emp_Code || "").toUpperCase()));
     const todayLogs = logs.filter(r => normDate(r.Date) === today);
     const presentSet = new Set(todayLogs.map(r => String(r.Emp_Code || "").toUpperCase()));
+    const activePresentSet = new Set(Array.from(presentSet).filter(code => activeCodeSet.has(code)));
 
     const idxData = buildDayIndex();
     const onLeaveToday = activeEmps.filter(e => idxData.leaveByDateEmp.has(`${today}|${String(e.Emp_Code || "").toUpperCase()}`));
@@ -1227,13 +1229,15 @@
     const absentEmps = (isTodayWeekend || isTodayHoliday)
       ? []
       : activeEmps.filter(
-          e => !presentSet.has(String(e.Emp_Code || "").toUpperCase()) && !idxData.leaveByDateEmp.has(`${today}|${String(e.Emp_Code || "").toUpperCase()}`)
+          e => !activePresentSet.has(String(e.Emp_Code || "").toUpperCase()) && !idxData.leaveByDateEmp.has(`${today}|${String(e.Emp_Code || "").toUpperCase()}`)
         );
 
     const pendingLeaves = leaves.filter(l => String(l.Status || "PENDING").toUpperCase() === "PENDING").length;
     const pendingMissed = missed.filter(m => String(m.Status || "PENDING").toUpperCase() === "PENDING").length;
     const pendingOT = logs.filter(r => parseFloat(r.OT_Hours || 0) > 0 && String(r.OT_Status || "PENDING").toUpperCase() === "PENDING").length;
-    const presentPct = activeEmps.length ? Math.round((presentSet.size / activeEmps.length) * 100) : 0;
+    const pendingFace = logs.filter(r => String(r.Remark || "").toUpperCase().includes("FACE_PENDING_APPROVAL")).length;
+    const totalPendingApprovals = pendingLeaves + pendingMissed + pendingOT + pendingFace;
+    const presentPct = activeEmps.length ? Math.round((activePresentSet.size / activeEmps.length) * 100) : 0;
 
     let lateCount = 0;
     let alertCount = 0;
@@ -1320,12 +1324,12 @@
       const kpiHtml =
         layer === "pulse"
           ? `
-            <div class="stats-row">
+            <div class="stats-row kpi-8">
               <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="active" style="border-left-color:var(--blue);"><h3>${activeEmps.length}</h3><p>Total Active Staff</p><div class="adm-kpi-hint">View staff list →</div></div>
-              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="present" style="border-left-color:var(--green);"><h3>${presentSet.size} <span style="font-size:0.82rem;color:#64748b;">(${presentPct}%)</span></h3><p>Present Today</p><div class="adm-kpi-hint">View present staff →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="present" style="border-left-color:var(--green);"><h3>${activePresentSet.size} <span style="font-size:0.82rem;color:#64748b;">(${presentPct}%)</span></h3><p>Present Today</p><div class="adm-kpi-hint">View present staff →</div></div>
               <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="absent" style="border-left-color:var(--danger);"><h3>${absentEmps.length}</h3><p>Absent Today</p><div class="adm-kpi-hint">Open absent list →</div></div>
               <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="leave" style="border-left-color:#3b82f6;"><h3>${onLeaveToday.length}</h3><p>Approved Leave</p><div class="adm-kpi-hint">View on leave →</div></div>
-              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="pending" style="border-left-color:var(--amber);"><h3>${pendingLeaves + pendingMissed + pendingOT}</h3><p>Pending Approvals</p><div class="adm-kpi-hint">Open approvals →</div></div>
+              <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="pending" style="border-left-color:var(--amber);"><h3>${totalPendingApprovals}</h3><p>Pending Approvals</p><div class="adm-kpi-hint">${pendingFace > 0 ? `${pendingFace} Face • ` : ""}Open approvals →</div></div>
               <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="late" style="border-left-color:#f97316;"><h3>${lateCount}</h3><p>Late Arrivals</p><div class="adm-kpi-hint">View late staff →</div></div>
               <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="oncampus" style="border-left-color:#8b5cf6;"><h3>${inOnlyCount}</h3><p>Active On Campus (No OUT)</p><div class="adm-kpi-hint">View active staff →</div></div>
               <div class="stat-card adm-kpi-click" role="button" tabindex="0" data-kpi-card="gps" style="border-left-color:#dc2626;"><h3>${alertCount}</h3><p>GPS Range Alerts</p><div class="adm-kpi-hint">Inspect GPS alerts →</div></div>
@@ -1370,8 +1374,8 @@
                           const dayHrs = formatWorkHrsText(getEmpDayWorkMins(todayLogs, r.Emp_Code));
                           return `
                             <tr>
-                              <td><strong>${esc(r.Emp_Code || "-")}</strong></td>
-                              <td>${esc(r.Full_Name || r.Emp_Name || "-")}</td>
+                              <td><a href="javascript:void(0)" data-dash-staff="${esc(r.Emp_Code || "")}" style="color:var(--navy);font-weight:900;text-decoration:underline;text-decoration-color:rgba(185,28,28,0.3);">${esc(r.Emp_Code || "-")}</a></td>
+                              <td><a href="javascript:void(0)" data-dash-staff="${esc(r.Emp_Code || "")}" style="color:#1e293b;text-decoration:none;font-weight:600;">${esc(r.Full_Name || r.Emp_Name || "-")}</a></td>
                               <td>${esc(r.Department || "-")}</td>
                               <td><span class="pill ${isIn ? "pill-green" : "pill-amber"}">${esc(typeStr)}</span></td>
                               <td>${esc(r.Time || "-")}</td>
@@ -1379,7 +1383,7 @@
                               <td><strong>${esc(dayHrs)}</strong></td>
                               <td>${dist !== undefined && dist !== "" ? esc(dist) + "m" : "OK"}</td>
                               <td>${flags.length === 0 ? `<span class="adm-badge-ok">Verified</span>` : flags.map(fl => `<span class="${fl.level === "danger" ? "adm-badge-danger" : "adm-badge-warn"}">${esc(fl.label)}</span>`).join(" ")}</td>
-                              <td>${photoUrl ? `<button class="btn btn-outline btn-sm" data-dash-action="photo" data-url="${esc(photoUrl)}">View</button>` : "-"}</td>
+                              <td>${photoUrl ? `<button class="btn btn-outline btn-sm" data-dash-action="photo" data-url="${esc(photoUrl)}" data-cap="${esc((r.Full_Name || r.Emp_Code || "") + " • " + typeStr + " " + (r.Time || ""))}">View</button>` : "-"}</td>
                             </tr>
                           `;
                         })
@@ -1495,7 +1499,6 @@
               <select id="bfType">
                 <option value="IN">IN (Arrival)</option>
                 <option value="OUT">OUT (Departure)</option>
-                <option value="TEMP_EXIT">TEMP_EXIT (Break / Exit)</option>
               </select>
             </div>
             <div>
@@ -1533,13 +1536,13 @@
       }
       if (kpiType === "pending") {
         ADMIN_STATE.approvalTab = "PENDING";
-        ADMIN_STATE.layers.approvals = pendingLeaves > 0 ? "leaves" : pendingMissed > 0 ? "missed" : pendingOT > 0 ? "ot" : "leaves";
+        ADMIN_STATE.layers.approvals = pendingFace > 0 ? "face" : pendingLeaves > 0 ? "leaves" : pendingMissed > 0 ? "missed" : pendingOT > 0 ? "ot" : "leaves";
         renderAdmApprovals();
         if (typeof global.showPage === "function") global.showPage("adm-approvals");
         return;
       }
 
-      const presentEmps = Array.from(presentSet).map(code => {
+      const presentEmps = Array.from(activePresentSet).map(code => {
         const emp = findEmployeeSafe(code);
         const empLogs = todayLogs.filter(r => String(r.Emp_Code || "").toUpperCase() === code);
         const firstLog = empLogs[0] || {};
@@ -1632,6 +1635,13 @@
         return;
       }
 
+      const dashStaffEl = e.target.closest("[data-dash-staff]");
+      if (dashStaffEl) {
+        e.preventDefault();
+        openStaffDetailModal(dashStaffEl.getAttribute("data-dash-staff"));
+        return;
+      }
+
       const btn = e.target.closest("[data-dash-action]");
       if (!btn) return;
       const act = btn.getAttribute("data-dash-action");
@@ -1640,7 +1650,8 @@
       if (act === "lock") lockAdminPortal("Manually locked by Administrator");
       if (act === "photo" && typeof global.viewPhoto === "function") {
         const u = safeUrl(btn.getAttribute("data-url"));
-        if (u) global.viewPhoto(u);
+        const cap = btn.getAttribute("data-cap") || "Attendance Selfie";
+        if (u) global.viewPhoto(u, cap);
       }
       if (act === "nudge") {
         const empCode = btn.getAttribute("data-emp");
