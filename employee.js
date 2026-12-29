@@ -748,6 +748,16 @@
       : { dutyMins: workMins, otMins: 0 };
     const dutyWorkText = outCalc.dutyMins > 0 ? `${Math.floor(outCalc.dutyMins / 60)}h ${outCalc.dutyMins % 60}m` : workText;
     const extraText = outCalc.otMins > 0 ? ` • OT: +${Math.floor(outCalc.otMins / 60)}h ${outCalc.otMins % 60}m` : "";
+    const absBlockBanner = (() => {
+      const chk = typeof global.checkConsecutiveAbsenceBlock === "function"
+        ? global.checkConsecutiveAbsenceBlock(user.Emp_Code, today)
+        : { blocked: false, absentDays: 0 };
+      if (!chk.blocked) return "";
+      return `<div class="card" style="background:#fef2f2;border:2px solid #dc2626;color:#991b1b;padding:12px 14px;margin-bottom:10px;text-align:center;">
+        <div style="font-weight:900;font-size:0.9rem;">🚫 Attendance Punch Blocked</div>
+        <div style="font-size:0.79rem;margin-top:3px;">You have <strong>${chk.absentDays} consecutive unapproved absent working days</strong>. Please contact School Administration to unblock your punch.</div>
+      </div>`;
+    })();
     const statusText = hasOut
       ? `Completed (IN ${inLog ? inLog.Time : "-"} → OUT ${outLog.Time})`
       : hasIn
@@ -755,6 +765,7 @@
         : "Not checked in yet today";
 
     box.innerHTML = `
+      ${absBlockBanner}
       ${noticesHtml}
       <div class="grid-2">
         <div class="card" style="text-align:center;">
@@ -1015,6 +1026,17 @@
     const gpsRuleOn = s.GPS_RULE !== "OFF";
     const selfieRuleOn = s.SELFIE_RULE !== "OFF";
     const today = todayStr();
+
+    // 0. 3-Day Unapproved Absence Auto-Block Check
+    const absBlock = typeof global.checkConsecutiveAbsenceBlock === "function"
+      ? global.checkConsecutiveAbsenceBlock(user.Emp_Code, today)
+      : { blocked: false, absentDays: 0, threshold: 3 };
+    if (absBlock.blocked) {
+      const msg = `Punch blocked due to ${absBlock.absentDays} consecutive unapproved absent working days. Please contact Administration to unblock.`;
+      if (typeof global.speakEnglish === "function") global.speakEnglish(msg);
+      if (typeof global.playAlertTone === "function") global.playAlertTone();
+      return notifyPopup("🚫 Punch Blocked — Contact Admin", `<p style="color:#991b1b;font-weight:700;">${esc(msg)}</p><p style="font-size:0.78rem;color:#475569;">Once you meet Administration, they can unblock your punch with 1 click.</p>`);
+    }
 
     // 1. Disable Break/Exit, enforce 30-min IN cooldown & once-per-day OUT lock
     if (punchType === "TEMP_EXIT" || punchType === "BREAK") {

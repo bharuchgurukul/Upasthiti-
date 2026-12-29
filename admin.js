@@ -1309,6 +1309,16 @@
       ])}
       ${isTodayWeekend ? `<div class="adm-sec-banner" style="background:#f1f5f9;border-left:4px solid #64748b;"><span><strong>📅 Today (${esc(today)}) is a Scheduled Weekend.</strong> Staff without punches are not counted as Absent.</span></div>` : ""}
       ${isTodayHoliday ? `<div class="adm-sec-banner" style="background:#f3e8ff;border-left:4px solid #7e22ce;"><span><strong>🎉 Holiday Today:</strong> ${esc(idxData.holidayMap.get(today))}</span></div>` : ""}
+      ${(() => {
+        if (typeof global.checkConsecutiveAbsenceBlock !== "function") return "";
+        const blockedList = activeEmps
+          .map(e => ({ emp: e, blk: global.checkConsecutiveAbsenceBlock(e.Emp_Code, today) }))
+          .filter(x => x.blk && x.blk.blocked);
+        if (blockedList.length === 0) return "";
+        return `<div class="adm-sec-banner" style="background:#fef2f2;border-left:4px solid #dc2626;flex-wrap:wrap;gap:8px;">
+          <span style="color:#991b1b;"><strong>🚫 Punch-Blocked Staff (${blockedList.length}) — 3+ Consecutive Unapproved Absent Days:</strong> ${blockedList.map(x => `${esc(x.emp.Full_Name || x.emp.Emp_Code)} (${esc(x.emp.Emp_Code)}, ${x.blk.absentDays}d) <button type="button" class="btn btn-green btn-sm" style="padding:2px 8px;font-size:0.7rem;margin:0 4px;" data-dash-action="unblock" data-emp="${esc(x.emp.Emp_Code)}">🔓 Unblock</button>`).join(" ")}</span>
+        </div>`;
+      })()}
     `;
 
     let bodyHtml = "";
@@ -1487,17 +1497,26 @@
                     <thead><tr><th>Code</th><th>Full Name</th><th>Department</th><th>Mobile</th><th>Quick Action</th></tr></thead>
                     <tbody>
                       ${absentEmps
-                        .map(
-                          e => `
+                        .map(e => {
+                          const waMsg = `Hello ${e.Full_Name || e.Emp_Code} (${e.Emp_Code}), no attendance punch was recorded for you today (${today}). Please inform Administration or submit a Missed Punch Request in UPASTHITI.`;
+                          const waUrl = typeof global.buildWhatsAppUrl === "function" ? global.buildWhatsAppUrl(e.Mobile, waMsg) : "";
+                          const smsUrl = typeof global.buildSmsUrl === "function" ? global.buildSmsUrl(e.Mobile, waMsg) : "";
+                          const blk = typeof global.checkConsecutiveAbsenceBlock === "function" ? global.checkConsecutiveAbsenceBlock(e.Emp_Code, today) : { blocked: false };
+                          return `
                             <tr>
-                              <td><strong>${esc(e.Emp_Code)}</strong></td>
+                              <td><strong>${esc(e.Emp_Code)}</strong>${blk.blocked ? `<br><span class="adm-badge-danger">Blocked ${blk.absentDays}d</span>` : ""}</td>
                               <td>${esc(e.Full_Name || "-")}</td>
                               <td>${esc(e.Department || "-")}</td>
                               <td>${esc(e.Mobile || "-")}</td>
-                              <td><button class="btn btn-outline btn-sm" data-dash-action="nudge" data-emp="${esc(e.Emp_Code)}">📢 Send Reminder</button></td>
+                              <td style="white-space:nowrap;">
+                                ${waUrl ? `<a class="btn btn-green btn-sm" style="text-decoration:none;padding:4px 8px;font-size:0.72rem;" href="${esc(waUrl)}" target="_blank" rel="noopener noreferrer">💬 WA</a>` : ""}
+                                ${smsUrl ? `<a class="btn btn-outline btn-sm" style="text-decoration:none;padding:4px 8px;font-size:0.72rem;" href="${esc(smsUrl)}">📩 SMS</a>` : ""}
+                                <button class="btn btn-outline btn-sm" data-dash-action="nudge" data-emp="${esc(e.Emp_Code)}">📢 App</button>
+                                ${blk.blocked ? `<button class="btn btn-amber btn-sm" data-dash-action="unblock" data-emp="${esc(e.Emp_Code)}">🔓 Unblock</button>` : ""}
+                              </td>
                             </tr>
-                          `
-                        )
+                          `;
+                        })
                         .join("")}
                     </tbody>
                   </table>
@@ -1624,7 +1643,7 @@
       }
     };
 
-    box.onclick = e => {
+    box.onclick = async e => {
       const kpiCard = e.target.closest("[data-kpi-card]");
       if (kpiCard) {
         handleKpiClick(kpiCard.getAttribute("data-kpi-card"));
@@ -1686,6 +1705,10 @@
         const u = safeUrl(btn.getAttribute("data-url"));
         const cap = btn.getAttribute("data-cap") || "Attendance Selfie";
         if (u) global.viewPhoto(u, cap);
+      }
+      if (act === "unblock") {
+        await unblockStaffPunch(btn.getAttribute("data-emp"));
+        return;
       }
       if (act === "nudge") {
         const empCode = btn.getAttribute("data-emp");
@@ -3063,6 +3086,7 @@
                           const initial = esc(String(e.Full_Name || "S")[0]).toUpperCase();
                           const isActive = String(e.Status || "Active").toLowerCase() === "active";
                           const isWeak = isActive && WEAK_PINS.has(String(e.PIN || ""));
+                          const absBlk = isActive && typeof global.checkConsecutiveAbsenceBlock === "function" ? global.checkConsecutiveAbsenceBlock(e.Emp_Code, todayStr()) : { blocked: false };
                           return `
                             <tr ${!isActive ? `style="opacity:0.65;background:#f8fafc;"` : ""}>
                               <td>${pUrl ? `<img src="${esc(pUrl)}" class="avatar" style="cursor:pointer;" alt="${esc(e.Full_Name || e.Emp_Code)}" title="Click to view photo">` : `<div class="avatar">${initial}</div>`}</td>
@@ -3074,10 +3098,12 @@
                               <td>
                                 <span class="pill pill-blue">${esc(e.Role || "Staff")}</span>
                                 <span class="pill ${isActive ? "pill-green" : "pill-red"}">${esc(e.Status || "Active")}</span>
+                                ${absBlk.blocked ? `<br><span class="adm-badge-danger">🚫 Blocked (${absBlk.absentDays}d Absent)</span>` : ""}
                                 ${isWeak ? `<br><span class="adm-badge-warn">Weak PIN</span>` : ""}
                               </td>
                               <td><span class="pill pill-blue">PL:${esc(e.PL ?? 0)} CL:${esc(e.CL ?? 0)} SL:${esc(e.SL ?? 0)}</span></td>
                               <td style="white-space:nowrap;">
+                                ${absBlk.blocked ? `<button type="button" class="btn btn-green btn-sm" data-staff-unblock="${esc(e.Emp_Code)}">🔓 Unblock</button>` : ""}
                                 <button type="button" class="btn btn-outline btn-sm" data-staff-edit="${esc(e.Emp_Code)}">✏️ Edit</button>
                                 <button type="button" class="btn ${isActive ? "btn-amber" : "btn-green"} btn-sm" data-staff-toggle-status="${esc(e.Emp_Code)}" data-next-status="${isActive ? "Inactive" : "Active"}">${isActive ? "Deactivate" : "Activate"}</button>
                                 <button type="button" class="btn btn-outline btn-sm" data-staff-cal="${esc(e.Emp_Code)}" title="Calendar">📆</button>
@@ -3111,6 +3137,8 @@
             <div><label>Department</label><input id="stDept" placeholder="Teaching / Admin / Accounts"></div>
             <div><label>Mobile Number (10 digits)</label><input id="stMob" maxlength="10" inputmode="numeric" placeholder="9876543210"></div>
           </div>
+          <label>Email Address <span style="font-size:0.7rem;color:#64748b;">(Optional — for free auto absent email alerts)</span></label>
+          <input id="stEmail" type="email" placeholder="example@school.org">
           <div class="row-3">
             <div>
               <label>Security PIN (4-6 digits) *</label>
@@ -3345,6 +3373,11 @@
         await toggleStaffStatusQuick(code, nextSt);
         return;
       }
+      const unbBtn = ev.target.closest("[data-staff-unblock]");
+      if (unbBtn) {
+        await unblockStaffPunch(unbBtn.getAttribute("data-staff-unblock"));
+        return;
+      }
       const rDevBtn = ev.target.closest("[data-reset-dev]");
       if (rDevBtn) {
         await resetStaffDeviceLock(rDevBtn.getAttribute("data-reset-dev"));
@@ -3563,6 +3596,10 @@
     if (!e || !body || !modal) return;
     const pUrl = safeUrl(e.Photo_URL);
     const mob = String(e.Mobile || "").replace(/\D/g, "");
+    const emailStr = String(e.Email || "").trim();
+    const smsHref = typeof global.buildSmsUrl === "function" ? global.buildSmsUrl(mob, `Hello ${e.Full_Name || e.Emp_Code}, `) : "";
+    const waHref = typeof global.buildWhatsAppUrl === "function" ? global.buildWhatsAppUrl(mob, `Hello ${e.Full_Name || e.Emp_Code}, `) : "";
+    const absBlk = typeof global.checkConsecutiveAbsenceBlock === "function" ? global.checkConsecutiveAbsenceBlock(e.Emp_Code, todayStr()) : { blocked: false };
     const today = todayStr();
     const tLogs = (cloud().attendance || []).filter(r => String(r.Emp_Code || "").toUpperCase() === String(e.Emp_Code || "").toUpperCase() && normDate(r.Date) === today);
     const inLog = tLogs.find(r => String(r.Type || "").toUpperCase() === "IN");
@@ -3575,15 +3612,17 @@
         <div>
           <div style="font-size:1.05rem;font-weight:900;color:var(--navy);">${esc(e.Full_Name || e.Emp_Code)}</div>
           <div style="font-size:0.8rem;font-weight:800;color:var(--red);">${esc(e.Emp_Code)} • ${esc(e.Department || "Staff")}</div>
-          <div style="margin-top:4px;"><span class="pill pill-blue">${esc(e.Role || "Staff")}</span> <span class="pill ${String(e.Status || "Active").toLowerCase() === "active" ? "pill-green" : "pill-red"}">${esc(e.Status || "Active")}</span></div>
+          <div style="margin-top:4px;"><span class="pill pill-blue">${esc(e.Role || "Staff")}</span> <span class="pill ${String(e.Status || "Active").toLowerCase() === "active" ? "pill-green" : "pill-red"}">${esc(e.Status || "Active")}</span> ${absBlk.blocked ? `<span class="adm-badge-danger">🚫 Blocked ${absBlk.absentDays}d</span>` : ""}</div>
         </div>
       </div>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px;">
-        <div><strong>Mobile:</strong> ${mob ? `<a href="tel:${mob}" style="color:#0369a1;font-weight:700;">📞 ${esc(mob)}</a> &nbsp; <a href="https://wa.me/91${mob}" target="_blank" rel="noopener noreferrer" style="color:#15803d;font-weight:700;">💬 WhatsApp</a>` : "Not added"}</div>
+        <div><strong>Mobile:</strong> ${mob ? `<a href="tel:${mob}" style="color:#0369a1;font-weight:700;">📞 ${esc(mob)}</a> &nbsp; <a href="${esc(waHref)}" target="_blank" rel="noopener noreferrer" style="color:#15803d;font-weight:700;">💬 WhatsApp</a> &nbsp; <a href="${esc(smsHref)}" style="color:#7e22ce;font-weight:700;">📩 SMS</a>` : "Not added"}</div>
+        <div><strong>Email:</strong> ${emailStr ? `<a href="mailto:${esc(emailStr)}" style="color:#2563eb;font-weight:700;">📧 ${esc(emailStr)}</a>` : "Not added"}</div>
         <div><strong>Today (${esc(today)}):</strong> ${inLog ? `IN <strong>${esc(inLog.Time)}</strong>` : "Not IN"} ${outLog ? `→ OUT <strong>${esc(outLog.Time)}</strong>` : ""}</div>
         <div><strong>Leaves Left:</strong> PL <strong>${esc(e.PL ?? 0)}</strong> • CL <strong>${esc(e.CL ?? 0)}</strong> • SL <strong>${esc(e.SL ?? 0)}</strong></div>
         <div><strong>Profile Photo:</strong> ${pUrl ? `<a href="${esc(pUrl)}" target="_blank" rel="noopener noreferrer" style="color:#2563eb;font-weight:700;">↗ Open in Google Drive</a>` : "Not uploaded yet"}</div>
       </div>
+      ${absBlk.blocked ? `<button class="btn btn-green btn-block btn-sm" style="margin-bottom:8px;" id="sdmUnblockBtn">🔓 Unblock Attendance Punch (Admin Override)</button>` : ""}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
         <button class="btn btn-primary btn-sm" id="sdmEditBtn">✏️ Edit Profile</button>
         <button class="btn btn-outline btn-sm" id="sdmCalBtn">📆 Calendar</button>
@@ -3596,6 +3635,10 @@
       </div>
     `;
     modal.style.display = "flex";
+    document.getElementById("sdmUnblockBtn")?.addEventListener("click", async () => {
+      modal.style.display = "none";
+      await unblockStaffPunch(e.Emp_Code);
+    });
     document.getElementById("sdmEditBtn")?.addEventListener("click", () => {
       modal.style.display = "none";
       ADMIN_STATE.editingEmpCode = String(e.Emp_Code || "").toUpperCase();
@@ -3629,6 +3672,28 @@
     });
   }
 
+  async function unblockStaffPunch(empCode) {
+    const code = String(empCode || "").toUpperCase().trim();
+    const emp = findEmployeeSafe(code);
+    if (!emp) return;
+    const ok = await confirmCriticalAction(
+      "Unblock Staff Attendance Punch",
+      `Restore punch access for ${emp.Full_Name || code} (${code})? Absence streak counter resets from today.`,
+      false
+    );
+    if (!ok) return;
+    const res = await safePostCloud({ action: "UNBLOCK_STAFF_PUNCH", empId: code }, uniqueKey(`UNBLOCK_${code}`), false);
+    if (res.ok) {
+      emp.Punch_Unblock_Date = (res.data && res.data.unblockDate) || todayStr();
+      logLocalAudit("UNBLOCK_ABSENT_PUNCH", `Unblocked ${code} on ${emp.Punch_Unblock_Date}`);
+      notifyPopup("🔓 Punch Unblocked!", `<p><strong>${esc(emp.Full_Name || code)}</strong> (${esc(code)}) can punch attendance again immediately from today.</p>`);
+      renderAdmDashboard();
+      renderAdmStaff();
+    } else {
+      notifyToast(`❌ Unblock failed: ${res.error || "Unknown error"}`);
+    }
+  }
+
   function clearStaffForm() {
     ADMIN_STATE.editingEmpCode = "";
     renderAdmStaff();
@@ -3642,6 +3707,7 @@
     if (document.getElementById("stName")) document.getElementById("stName").value = e.Full_Name || "";
     if (document.getElementById("stDept")) document.getElementById("stDept").value = e.Department || "";
     if (document.getElementById("stMob")) document.getElementById("stMob").value = e.Mobile || "";
+    if (document.getElementById("stEmail")) document.getElementById("stEmail").value = e.Email || "";
     if (document.getElementById("stPin")) document.getElementById("stPin").value = e.PIN || "";
     if (document.getElementById("stRole")) document.getElementById("stRole").value = e.Role || "Staff";
     if (document.getElementById("stStatus")) document.getElementById("stStatus").value = e.Status || "Active";
@@ -3668,6 +3734,7 @@
     const fullName = document.getElementById("stName").value.trim();
     const department = document.getElementById("stDept").value.trim();
     const mobile = document.getElementById("stMob").value.trim();
+    const email = document.getElementById("stEmail") ? document.getElementById("stEmail").value.trim() : "";
     const pin = document.getElementById("stPin").value.trim();
     const role = document.getElementById("stRole").value;
     const status = document.getElementById("stStatus").value;
@@ -3706,6 +3773,7 @@
       fullName,
       department,
       mobile,
+      email,
       pin,
       role,
       status,
@@ -3738,6 +3806,7 @@
       if (!Array.isArray(cloud().employees)) cloud().employees = [];
       const record = {
         Emp_Code: empId, Full_Name: fullName, Department: department, Mobile: mobile,
+        Email: email, Punch_Unblock_Date: (existing && existing.Punch_Unblock_Date) || "",
         PIN: pin, Role: role, Status: status, PL: payload.pl, CL: payload.cl, SL: payload.sl,
         Photo_URL: finalPhotoUrl
       };
@@ -3931,7 +4000,15 @@
           </div>
           <label>Message Body *</label>
           <textarea id="msgBody" rows="4" maxlength="800" placeholder="Write the instruction or announcement here..."></textarea>
-          <button class="btn btn-primary btn-block" id="msgSendBtn">🚀 Push Message to Staff Portal</button>
+          <button type="button" class="btn btn-primary btn-block" id="msgSendBtn">🚀 Push Message to Staff Portal</button>
+          <div class="row-2" style="margin-top:8px;">
+            <button type="button" class="btn btn-green btn-sm" id="msgWaDirectBtn">💬 Send via WhatsApp (Free)</button>
+            <button type="button" class="btn btn-outline btn-sm" id="msgSmsDirectBtn">📩 Send via SMS (Free)</button>
+          </div>
+          <div style="margin-top:10px;padding-top:10px;border-top:1px dashed #cbd5e1;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:0.74rem;color:#475569;">📧 Free Gmail auto-alerts to absent staff with saved Email:</span>
+            <button type="button" class="btn btn-dark btn-sm" id="msgSendAbsentEmailsBtn">📧 Send Absent Emails Now</button>
+          </div>
         </div>
       `;
     } else if (layer === "history") {
@@ -3979,10 +4056,12 @@
         <div class="card" style="max-width:650px;">
           <div class="card-header"><span>💡 Ready-to-Send Administrative Templates</span></div>
           <div style="display:flex;flex-direction:column;gap:10px;">
+            <button class="btn btn-outline" data-msg-tpl="late2">⏰ 2 Days Late Warning</button>
+            <button class="btn btn-outline" data-msg-tpl="absent">🚨 Absent Today Alert</button>
+            <button class="btn btn-outline" data-msg-tpl="blocked3">🚫 3-Day Absence Punch Blocked Notice</button>
             <button class="btn btn-outline" data-msg-tpl="missed">⏱️ Missed Punch Correction Reminder</button>
             <button class="btn btn-outline" data-msg-tpl="meeting">📅 Mandatory Staff Meeting Notice</button>
             <button class="btn btn-outline" data-msg-tpl="pin">🔐 Security PIN Upgrade Notice</button>
-            <button class="btn btn-outline" data-msg-tpl="late">⚠️ Morning Punctuality Advisory</button>
             <button class="btn btn-outline" data-msg-tpl="holiday">🎉 Upcoming School Holiday Circular</button>
           </div>
         </div>
@@ -4017,6 +4096,12 @@
 
     const sendBtn = document.getElementById("msgSendBtn");
     if (sendBtn) sendBtn.addEventListener("click", sendAdminMessage);
+    const waBtn = document.getElementById("msgWaDirectBtn");
+    if (waBtn) waBtn.addEventListener("click", () => launchDirectPhoneMsg("wa"));
+    const smsBtn = document.getElementById("msgSmsDirectBtn");
+    if (smsBtn) smsBtn.addEventListener("click", () => launchDirectPhoneMsg("sms"));
+    const emBtn = document.getElementById("msgSendAbsentEmailsBtn");
+    if (emBtn) emBtn.addEventListener("click", triggerAbsentEmailsAdmin);
     const hSearch = document.getElementById("msgHistSearch");
     if (hSearch) {
       hSearch.addEventListener("input", ev => {
@@ -4031,6 +4116,9 @@
 
   function useMsgTemplate(key) {
     const templates = {
+      late2: { title: "Late Arrival Warning", body: "You have been arriving late for the last 2 days. Please reach school before shift start time and mark your IN punch on time." },
+      absent: { title: "Absent Today Alert", body: "No attendance punch was recorded for you today. If you were present, submit a Missed Punch Request immediately; otherwise inform Administration." },
+      blocked3: { title: "Punch Blocked — 3 Days Absent", body: "Your attendance punch is BLOCKED due to 3 consecutive unapproved absent working days. Please meet School Administration upon rejoining to unblock your punch." },
       missed: { title: "Missed Punch Correction", body: "Please submit a Missed Punch Request in Upasthiti to regularize your missed IN/OUT punch." },
       meeting: { title: "Staff Meeting Notice", body: "There is a mandatory staff briefing today at 4:00 PM in the Conference Hall. Please attend on time." },
       pin: { title: "PIN Security Reminder", body: "Please update your account PIN in the Profile section and avoid weak PINs such as 1234 or 0000." },
@@ -4041,6 +4129,46 @@
     if (!t) return;
     if (document.getElementById("msgTitle")) document.getElementById("msgTitle").value = t.title;
     if (document.getElementById("msgBody")) document.getElementById("msgBody").value = t.body;
+  }
+
+  function launchDirectPhoneMsg(channel) {
+    const rawTarget = document.getElementById("msgTarget")?.value || "ALL";
+    if (rawTarget === "ALL" || rawTarget.startsWith("DEPT:")) {
+      return alert("Please select a single employee in 'Target Audience' to open direct WhatsApp / SMS to their phone number.");
+    }
+    const emp = findEmployeeSafe(rawTarget);
+    if (!emp || !String(emp.Mobile || "").replace(/\D/g, "")) {
+      return alert(`No mobile number saved for ${rawTarget}. Add it in Staff Master first.`);
+    }
+    const title = document.getElementById("msgTitle")?.value.trim() || "School Notice";
+    const body = document.getElementById("msgBody")?.value.trim() || "";
+    if (!body) return alert("Please enter a Message Body first.");
+    const fullText = `${title}\n\nDear ${emp.Full_Name || emp.Emp_Code} (${emp.Emp_Code}),\n${body}\n\n— Shree Swaminarayan Gurukul International School, Bharuch`;
+    const url = channel === "sms"
+      ? (typeof global.buildSmsUrl === "function" ? global.buildSmsUrl(emp.Mobile, fullText) : "")
+      : (typeof global.buildWhatsAppUrl === "function" ? global.buildWhatsAppUrl(emp.Mobile, fullText) : "");
+    if (!url) return alert("Invalid mobile number.");
+    if (channel === "sms") global.location.href = url;
+    else global.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  async function triggerAbsentEmailsAdmin() {
+    const today = todayStr();
+    const ok = await confirmCriticalAction("Send Free Absent Emails", `Send absent alert emails (via Google MailApp) to all active staff absent today (${today}) who have an Email saved?`, false);
+    if (!ok) return;
+    const btn = document.getElementById("msgSendAbsentEmailsBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Sending..."; }
+    try {
+      const res = await safePostCloud({ action: "SEND_ABSENT_EMAILS", date: today }, uniqueKey("SEND_ABS_EMAIL"), false);
+      if (res.ok) {
+        const msg = (res.data && res.data.message) || "Absent email job completed.";
+        notifyPopup("📧 Absent Emails Processed", `<p>${esc(msg)}</p>`);
+      } else {
+        notifyToast(`❌ Email failed: ${res.error || "Unknown error"}`);
+      }
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "📧 Send Absent Emails Now"; }
+    }
   }
 
   async function sendAdminMessage() {
@@ -4168,6 +4296,8 @@
             <div><label>⏳ Repeat IN Lock (Mins)</label><input id="ftInCooldown" type="number" min="0" max="180" value="${esc(s.IN_REPEAT_COOLDOWN_MINS ?? 30)}"></div>
             <div><label>📱 Punch Device Lock (1 Phone = 1 Staff)</label><select id="ftDeviceLock"><option value="ON" ${s.ENABLE_SERVER_DEVICE_LOCK !== "OFF" ? "selected" : ""}>ON (Recommended)</option><option value="OFF" ${s.ENABLE_SERVER_DEVICE_LOCK === "OFF" ? "selected" : ""}>OFF</option></select></div>
             <div><label>🔐 Login Device Lock (Check at Sign-In)</label><select id="ftLoginDevLock"><option value="OFF" ${(s.ENABLE_LOGIN_DEVICE_LOCK || "OFF") !== "ON" ? "selected" : ""}>OFF (Allow multi-device login)</option><option value="ON" ${s.ENABLE_LOGIN_DEVICE_LOCK === "ON" ? "selected" : ""}>ON (1 Phone = 1 Login)</option></select></div>
+            <div><label>🚫 Auto-Block After Unapproved Absence</label><select id="ftAbsBlockRule"><option value="ON" ${s.ABSENCE_BLOCK_RULE !== "OFF" ? "selected" : ""}>ON (Admin must unblock)</option><option value="OFF" ${s.ABSENCE_BLOCK_RULE === "OFF" ? "selected" : ""}>OFF</option></select></div>
+            <div><label>📅 Consecutive Absent Days to Block</label><input id="ftAbsBlockDays" type="number" min="1" max="15" value="${esc(s.ABSENCE_BLOCK_DAYS ?? 3)}"></div>
           </div>
           <button class="btn btn-primary btn-block" id="ftSaveSecBtn">🛡️ Apply SmartGuard Rules</button>
         </div>
@@ -4240,7 +4370,9 @@
         PUNCH_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftCooldown").value ?? 2)),
         IN_REPEAT_COOLDOWN_MINS: Math.max(0, Number(document.getElementById("ftInCooldown") ? document.getElementById("ftInCooldown").value : 30)),
         ENABLE_SERVER_DEVICE_LOCK: document.getElementById("ftDeviceLock") ? document.getElementById("ftDeviceLock").value : "ON",
-        ENABLE_LOGIN_DEVICE_LOCK: document.getElementById("ftLoginDevLock") ? document.getElementById("ftLoginDevLock").value : "OFF"
+        ENABLE_LOGIN_DEVICE_LOCK: document.getElementById("ftLoginDevLock") ? document.getElementById("ftLoginDevLock").value : "OFF",
+        ABSENCE_BLOCK_RULE: document.getElementById("ftAbsBlockRule") ? document.getElementById("ftAbsBlockRule").value : "ON",
+        ABSENCE_BLOCK_DAYS: Math.max(1, Math.min(15, Number(document.getElementById("ftAbsBlockDays") ? document.getElementById("ftAbsBlockDays").value : 3)))
       });
     }
 

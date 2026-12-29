@@ -504,6 +504,18 @@
       manualBtn.textContent = "⏳ Verifying...";
     }
     try {
+      // -1. 3-Day Unapproved Absence Auto-Block Check
+      if (typeof global.checkConsecutiveAbsenceBlock === "function") {
+        const ab = global.checkConsecutiveAbsenceBlock(emp.Emp_Code, todayStr());
+        if (ab.blocked) {
+          const msg = `${emp.Full_Name} is BLOCKED (${ab.absentDays} consecutive unapproved absent days). Admin must unblock.`;
+          setSt("#dc2626", `🚫 ${msg}`);
+          if (typeof global.speakEnglish === "function") global.speakEnglish(`Punch blocked for ${emp.Full_Name} due to ${ab.absentDays} consecutive absent days. Please contact administration.`);
+          if (typeof global.playAlertTone === "function") global.playAlertTone();
+          KIOSK_STATE.qrCooldownUntil = Date.now() + 2500;
+          return;
+        }
+      }
       // 0. STRICT ONCE-PER-DAY CHECK before even capturing photo!
       let punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
       if (punchType === "IN" && navigator.onLine && typeof global.syncAllData === "function") {
@@ -1227,6 +1239,16 @@
       return;
     }
     const today = todayStr();
+    if (typeof global.checkConsecutiveAbsenceBlock === "function") {
+      const ab = global.checkConsecutiveAbsenceBlock(emp.Emp_Code, today);
+      if (ab.blocked) {
+        const msg = `🚫 ${emp.Full_Name}'s punch is BLOCKED (${ab.absentDays} consecutive unapproved absent days). Contact Admin to unblock.`;
+        setMsg("var(--danger)", msg);
+        if (typeof global.speakEnglish === "function") global.speakEnglish(`Punch blocked for ${emp.Full_Name} due to ${ab.absentDays} consecutive absent days. Please contact administration.`);
+        if (typeof global.playAlertTone === "function") global.playAlertTone();
+        return;
+      }
+    }
     let stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
     setPunchBusy(true);
     try {

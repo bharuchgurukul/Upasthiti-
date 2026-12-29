@@ -349,6 +349,7 @@
 
     _activeSyncPromise = (async () => {
       updateNetworkHud("syncing");
+      beginNetFeedback("Syncing live data...");
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), API_CONFIG.SYNC_TIMEOUT_MS);
 
@@ -392,6 +393,7 @@
         }
         return false;
       } finally {
+        endNetFeedback();
         _activeSyncPromise = null;
         updateNetworkHud();
       }
@@ -482,6 +484,7 @@
     }
 
     try {
+      beginNetFeedback("Saving...");
       const result = await sendPostRequest(enriched);
       if (!result.ok) {
         return { ok: false, offline: false, error: result.error || "SERVER_ERROR" };
@@ -508,6 +511,7 @@
       }
       return { ok: true, offline: true, queuedCount: getOfflineQueueCount() };
     } finally {
+      endNetFeedback();
       setTimeout(() => _IN_FLIGHT_REQUESTS.delete(requestSignature), 2500);
     }
   }
@@ -1690,6 +1694,135 @@
     return null;
   }
 
+  function formatMobileIN(mob) {
+    const digits = String(mob || "").replace(/\D/g, "");
+    if (digits.length === 10) return `91${digits}`;
+    if (digits.length === 12 && digits.startsWith("91")) return digits;
+    if (digits.length === 11 && digits.startsWith("0")) return `91${digits.slice(1)}`;
+    return digits;
+  }
+
+  function buildWhatsAppUrl(mob, text) {
+    const num = formatMobileIN(mob);
+    if (!num) return "";
+    return `https://wa.me/${num}?text=${encodeURIComponent(String(text || ""))}`;
+  }
+
+  function buildSmsUrl(mob, text) {
+    const num = formatMobileIN(mob);
+    if (!num) return "";
+    return `sms:+${num}?body=${encodeURIComponent(String(text || ""))}`;
+  }
+
+  function checkConsecutiveAbsenceBlock(empCode, todayStrOpt) {
+    const s = (global.CLOUD && global.CLOUD.settings) || {};
+    if (String(s.ABSENCE_BLOCK_RULE || "ON").toUpperCase() === "OFF") {
+      return { blocked: false, absentDays: 0, threshold: Number(s.ABSENCE_BLOCK_DAYS || 3), dates: [] };
+    }
+    const threshold = Math.max(1, Number(s.ABSENCE_BLOCK_DAYS || 3));
+    const code = String(empCode || "").toUpperCase().trim();
+    const emp = findEmployee(code);
+    if (!emp || String(emp.Status || "Active").toLowerCase() !== "active") {
+      return { blocked: false, absentDays: 0, threshold, dates: [] };
+    }
+    const unblockDate = normDateSafe(emp.Punch_Unblock_Date || "");
+    const att = (global.CLOUD && global.CLOUD.attendance) || [];
+    const punchSet = new Set();
+    let firstPunch = "";
+    for (let i = 0; i < att.length; i++) {
+      const r = att[i];
+      if (String(r.Emp_Code || "").toUpperCase().trim() === code) {
+        const ds = normDateSafe(r.Date);
+        if (ds) {
+          punchSet.add(ds);
+          if (!firstPunch || ds < firstPunch) firstPunch = ds;
+        }
+      }
+    }
+    // Protect new staff with zero punches yet
+    if (!firstPunch && !unblockDate) {
+      return { blocked: false, absentDays: 0, threshold, dates: [] };
+    }
+    const startAfter = unblockDate && (!firstPunch || unblockDate >= firstPunch) ? unblockDate : firstPunch;
+    const holSet = new Set();
+    ((global.CLOUD && global.CLOUD.holidays) || []).forEach(h => {
+      const ds = normDateSafe(h.Date);
+      if (ds) holSet.add(ds);
+    });
+    const leaveSet = new Set();
+    ((global.CLOUD && global.CLOUD.leaves) || []).forEach(l => {
+      if (String(l.Status || "").toUpperCase().trim() !== "APPROVED") return;
+      if (String(l.Emp_Code || "").toUpperCase().trim() !== code) return;
+      const f = normDateSafe(l.From_Date);
+      const t = normDateSafe(l.To_Date || l.From_Date);
+      if (!f || !t) return;
+      const p1 = f.split("-").map(Number);
+      const p2 = t.split("-").map(Number);
+      const d = new Date(p1[0], p1[1] - 1, p1[2]);
+      const end = new Date(p2[0], p2[1] - 1, p2[2]);
+      while (d <= end) {
+        leaveSet.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+        d.setDate(d.getDate() + 1);
+      }
+    });
+    const isWknd = d => {
+      const dow = d.getDay();
+      const rule = String(s.WEEKEND_RULE || "SUN").toUpperCase();
+      if (rule === "SAT_SUN") return dow === 0 || dow === 6;
+      if (rule === "ALT_SAT") {
+        const wk = Math.ceil(d.getDate() / 7);
+        return dow === 0 || (dow === 6 && (wk === 2 || wk === 4));
+      }
+      return dow === 0;
+    };
+    const todayStr = todayStrOpt || getTodayDateStr();
+    const tp = todayStr.split("-").map(Number);
+    const cur = new Date(tp[0], tp[1] - 1, tp[2]);
+    cur.setDate(cur.getDate() - 1);
+    const missed = [];
+    for (let i = 0; i < 45; i++) {
+      const ds = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+      if (unblockDate && ds <= unblockDate) break;
+      if (startAfter && ds < startAfter) break;
+      if (!isWknd(cur) && !holSet.has(ds)) {
+        if (punchSet.has(ds) || leaveSet.has(ds)) break;
+        missed.push(ds);
+        if (missed.length >= threshold) {
+          return { blocked: true, absentDays: missed.length, threshold, dates: missed };
+        }
+      }
+      cur.setDate(cur.getDate() - 1);
+    }
+    return { blocked: false, absentDays: missed.length, threshold, dates: missed };
+  }
+
+  let __netDelayTimer = null;
+  let __netActiveCount = 0;
+  function beginNetFeedback(label = "Syncing live data...") {
+    __netActiveCount++;
+    const bar = document.getElementById("upasthitiTabLoader");
+    if (bar) bar.classList.add("active");
+    clearTimeout(__netDelayTimer);
+    __netDelayTimer = setTimeout(() => {
+      if (__netActiveCount <= 0) return;
+      const pill = document.getElementById("upasthitiNetPill");
+      if (pill) {
+        pill.textContent = `⏳ ${label}`;
+        pill.classList.add("show");
+      }
+    }, 220);
+  }
+  function endNetFeedback() {
+    __netActiveCount = Math.max(0, __netActiveCount - 1);
+    if (__netActiveCount === 0) {
+      clearTimeout(__netDelayTimer);
+      const bar = document.getElementById("upasthitiTabLoader");
+      if (bar) bar.classList.remove("active");
+      const pill = document.getElementById("upasthitiNetPill");
+      if (pill) pill.classList.remove("show");
+    }
+  }
+
   function findEmployee(empId) {
     const key = String(empId || "").trim().toUpperCase();
     const list = (global.CLOUD && global.CLOUD.employees) || [];
@@ -1784,6 +1917,12 @@
   global.formatDurationMins = formatDurationMins;
   global.computeDutyAndOt = computeDutyAndOt;
   global.getLateEarlyBadgeInfo = getLateEarlyBadgeInfo;
+  global.formatMobileIN = formatMobileIN;
+  global.buildWhatsAppUrl = buildWhatsAppUrl;
+  global.buildSmsUrl = buildSmsUrl;
+  global.checkConsecutiveAbsenceBlock = checkConsecutiveAbsenceBlock;
+  global.beginNetFeedback = beginNetFeedback;
+  global.endNetFeedback = endNetFeedback;
   global.showPopup = showPopup;
   global.viewPhoto = viewPhoto;
   global.showToastMessage = showToastMessage;

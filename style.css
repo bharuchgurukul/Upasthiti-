@@ -668,7 +668,57 @@ tbody tr:hover {
 }
 .bn-btn.active { color: var(--red); }
 
-/* ---------- 7. RESPONSIVE & ACCESSIBILITY RULES ---------- */
+/* ---------- 7. RESPONSIVE, SMOOTH TAB LOADER & ACCESSIBILITY RULES ---------- */
+.upasthiti-tab-loader {
+  position: sticky;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  z-index: 95;
+  opacity: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, #b91c1c, #ea580c, #06b6d4, #b91c1c);
+  background-size: 200% 100%;
+  transition: opacity 0.18s ease;
+}
+.upasthiti-tab-loader.active {
+  opacity: 1;
+  animation: upasthitiBarFlow 1s linear infinite;
+}
+@keyframes upasthitiBarFlow {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+.upasthiti-net-pill {
+  position: fixed;
+  top: 66px;
+  right: 16px;
+  z-index: 9995;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 800;
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.32);
+  opacity: 0;
+  transform: translateY(-6px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.upasthiti-net-pill.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+.page.active.page-enter {
+  animation: upasthitiPageIn 0.17s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes upasthitiPageIn {
+  from { opacity: 0.45; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 .kiosk-steps-strip {
   display: flex;
   align-items: center;
