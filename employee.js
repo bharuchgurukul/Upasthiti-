@@ -1599,8 +1599,24 @@
     document.getElementById("lvSubmitBtn").addEventListener("click", submitEmpLeave);
   }
 
+  function getFreshEmpUser() {
+    const u = global.CURRENT_USER;
+    if (!u) return null;
+    const code = String(u.Emp_Code || "").toUpperCase().trim();
+    const live = (cloud().employees || []).find(e => String(e.Emp_Code || "").toUpperCase().trim() === code);
+    return live || u;
+  }
+
+  function format24To12Time(hhmm) {
+    const m = String(hhmm || "").trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return String(hhmm || "").trim();
+    const h = parseInt(m[1], 10);
+    const ap = h >= 12 ? "PM" : "AM";
+    return `${String(h % 12 || 12).padStart(2, "0")}:${m[2]} ${ap}`;
+  }
+
   async function submitEmpLeave() {
-    const user = global.CURRENT_USER;
+    const user = getFreshEmpUser();
     if (!user) return;
     const type = document.getElementById("lvType").value;
     const from = document.getElementById("lvFrom").value;
@@ -1611,11 +1627,26 @@
     const days = calcDaysInclusive(from, to);
     if (days <= 0) return alert("⚠️ To Date cannot be earlier than From Date.");
 
+    // 1. Strict live balance check for CL / PL / SL (LWP stays allowed anytime!)
     if (type !== "LWP") {
       const bal = Number(user[type] ?? 0);
-      if (days > bal && !confirm(`You requested ${days} day(s) of ${type}, but your balance is ${bal}. Submit anyway?`)) {
-        return;
+      if (days > bal) {
+        return alert(`❌ Insufficient ${type} Balance!\n\nRequested: ${days} day(s)\nAvailable ${type}: ${bal} day(s)\n\nPlease select LWP (Leave Without Pay) or ask Admin to update your leave quota.`);
       }
+    }
+
+    // 2. Block duplicate / overlapping PENDING or APPROVED leave for same employee
+    const dup = (cloud().leaves || []).find(l => {
+      const code = String(l.Emp_Code || "").toUpperCase().trim();
+      const st = String(l.Status || "PENDING").toUpperCase().trim();
+      if (code !== String(user.Emp_Code || "").toUpperCase().trim()) return false;
+      if (st !== "PENDING" && st !== "APPROVED") return false;
+      const rf = normDate(l.From_Date || l.From);
+      const rt = normDate(l.To_Date || l.To || rf);
+      return rf && rt && from <= rt && to >= rf;
+    });
+    if (dup) {
+      return alert(`⚠️ Leave already exists (${String(dup.Status || "PENDING").toUpperCase().trim()}) for ${normDate(dup.From_Date || dup.From)} to ${normDate(dup.To_Date || dup.To || dup.From_Date)}.`);
     }
 
     const payload = {
@@ -1628,11 +1659,21 @@
       reason
     };
 
-    const res = await safePost(payload, `LEAVE_${user.Emp_Code}_${from}_${Date.now()}`);
+    const btn = document.getElementById("lvSubmitBtn");
+    const prevTxt = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Submitting..."; }
+    let res;
+    try {
+      res = await safePost(payload, `LEAVE_${user.Emp_Code}_${from}_${Date.now()}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
+    }
     if (!res.ok) return alert(`❌ Could not submit leave: ${res.error || "Unknown error"}`);
 
     if (!Array.isArray(cloud().leaves)) cloud().leaves = [];
+    const leaveId = (res.data && res.data.leaveId) || `LV-LOCAL-${Date.now()}`;
     cloud().leaves.push({
+      Leave_ID: leaveId,
       Emp_Code: user.Emp_Code,
       Emp_Name: user.Full_Name,
       Type: type,
@@ -1641,10 +1682,13 @@
       Reason: reason,
       Status: "PENDING"
     });
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
 
     notifyPopup(
-      "✅ Leave Application Sent!",
-      `<p>${esc(type)} (${days} day(s)): <strong>${esc(from)} to ${esc(to)}</strong></p><p>Status will update once reviewed by Admin.</p>`
+      res.offline ? "📴 Saved Offline (Queued)" : "✅ Leave Application Sent!",
+      res.offline
+        ? `<p>${esc(type)} (${days} day(s)): <strong>${esc(from)} to ${esc(to)}</strong></p><p style="color:#b45309;font-weight:700;">Internet is offline — it will reach Admin automatically once online.</p>`
+        : `<p>${esc(type)} (${days} day(s)): <strong>${esc(from)} to ${esc(to)}</strong></p><p style="color:#15803d;">☁️ Saved to Google Sheet &amp; sent to Admin Approvals.</p>`
     );
     renderEmpLeavesPage();
   }
@@ -1719,16 +1763,29 @@
   }
 
   async function submitMissedPunch() {
-    const user = global.CURRENT_USER;
+    const user = getFreshEmpUser();
     if (!user) return;
     const date = document.getElementById("corrDate").value;
     const type = document.getElementById("corrType").value;
-    const time = document.getElementById("corrTime").value;
+    const rawTime = document.getElementById("corrTime").value;
     const reason = document.getElementById("corrReason").value.trim();
 
-    if (!date || !time || !reason) return alert("Please enter date, exact time, and reason.");
+    if (!date || !rawTime || !reason) return alert("Please enter date, exact time, and reason.");
     if (date > todayStr()) return alert("⚠️ You cannot submit a missed punch request for a future date.");
 
+    // Block duplicate PENDING request for same date & punch type
+    const dupMp = (cloud().missedPunch || []).find(
+      m =>
+        String(m.Emp_Code || "").toUpperCase().trim() === String(user.Emp_Code || "").toUpperCase().trim() &&
+        normDate(m.Date) === date &&
+        String(m.Type || "").toUpperCase().trim() === String(type).toUpperCase().trim() &&
+        String(m.Status || "PENDING").toUpperCase().trim() === "PENDING"
+    );
+    if (dupMp) {
+      return alert(`⚠️ A PENDING ${type} correction request already exists for ${date}.`);
+    }
+
+    const time = format24To12Time(rawTime);
     const payload = {
       action: "MISSED_PUNCH_REQUEST",
       empId: user.Emp_Code,
@@ -1739,11 +1796,21 @@
       reason
     };
 
-    const res = await safePost(payload, `CORR_${user.Emp_Code}_${date}_${type}_${Date.now()}`);
+    const btn = document.getElementById("corrSubmitBtn");
+    const prevTxt = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Submitting..."; }
+    let res;
+    try {
+      res = await safePost(payload, `CORR_${user.Emp_Code}_${date}_${type}_${Date.now()}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
+    }
     if (!res.ok) return alert(`❌ Failed to submit request: ${res.error || "Unknown error"}`);
 
     if (!Array.isArray(cloud().missedPunch)) cloud().missedPunch = [];
+    const reqId = (res.data && res.data.reqId) || `CORR-LOCAL-${Date.now()}`;
     cloud().missedPunch.push({
+      Req_ID: reqId,
       Date: date,
       Emp_Code: user.Emp_Code,
       Emp_Name: user.Full_Name,
@@ -1752,10 +1819,13 @@
       Reason: reason,
       Status: "PENDING"
     });
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
 
     notifyPopup(
-      "✅ Request Submitted!",
-      `<p>Your correction request for <strong>${esc(date)} (${esc(type)} - ${esc(time)})</strong> has been sent to Admin.</p>`
+      res.offline ? "📴 Saved Offline (Queued)" : "✅ Request Submitted!",
+      res.offline
+        ? `<p>Correction for <strong>${esc(date)} (${esc(type)} - ${esc(time)})</strong> queued offline. It will reach Admin once online.</p>`
+        : `<p>Your correction request for <strong>${esc(date)} (${esc(type)} - ${esc(time)})</strong> has been sent to Admin.</p>`
     );
     renderEmpCorrectionPage();
   }

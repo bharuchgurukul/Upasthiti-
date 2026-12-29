@@ -2395,9 +2395,10 @@
     const tab = ADMIN_STATE.approvalTab;
     const q = ADMIN_STATE.approvalQuery.trim().toLowerCase();
 
+    const normStatus = val => String(val || "PENDING").toUpperCase().trim();
     const filterList = (list, stFn, txtFn) =>
       list.filter(item => {
-        const st = String(stFn(item) || "PENDING").toUpperCase();
+        const st = normStatus(stFn(item));
         if (tab !== "ALL" && st !== tab) return false;
         if (q && !txtFn(item).toLowerCase().includes(q)) return false;
         return true;
@@ -2407,7 +2408,7 @@
     const allMissed = (cloud().missedPunch || []).map((item, idx) => ({ item, idx })).reverse();
     const allOt = (cloud().attendance || [])
       .map((item, idx) => ({ item, idx }))
-      .filter(({ item }) => parseFloat(item.OT_Hours || 0) > 0 || String(item.OT_Status || "").toUpperCase() === "PENDING")
+      .filter(({ item }) => parseFloat(item.OT_Hours || 0) > 0 || String(item.OT_Status || "").toUpperCase().trim() === "PENDING")
       .reverse();
     const faceStatusOf = r => {
       const rem = String(r.Remark || "").toUpperCase();
@@ -2426,10 +2427,24 @@
     const otLogs = filterList(allOt, x => x.item.OT_Status || "PENDING", x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || x.item.Emp_Name || ""}`);
     const faceLogs = filterList(allFace, x => faceStatusOf(x.item), x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || ""} ${x.item.Remark || ""}`);
 
-    const pendLv = allLeaves.filter(x => String(x.item.Status || "PENDING").toUpperCase() === "PENDING").length;
-    const pendMp = allMissed.filter(x => String(x.item.Status || "PENDING").toUpperCase() === "PENDING").length;
-    const pendOt = allOt.filter(x => String(x.item.OT_Status || "PENDING").toUpperCase() === "PENDING").length;
+    const pendLv = allLeaves.filter(x => normStatus(x.item.Status) === "PENDING").length;
+    const pendMp = allMissed.filter(x => normStatus(x.item.Status) === "PENDING").length;
+    const pendOt = allOt.filter(x => normStatus(x.item.OT_Status || "PENDING") === "PENDING").length;
     const pendFace = allFace.filter(x => faceStatusOf(x.item) === "PENDING").length;
+
+    // Live per-status counts for the currently active queue!
+    const activePool = layer === "leaves" ? allLeaves : layer === "missed" ? allMissed : layer === "ot" ? allOt : allFace;
+    const activeStFn = x =>
+      layer === "ot"
+        ? normStatus(x.item.OT_Status || "PENDING")
+        : layer === "face"
+          ? faceStatusOf(x.item)
+          : normStatus(x.item.Status);
+    const tabCounts = { PENDING: 0, ALL: activePool.length, APPROVED: 0, REJECTED: 0 };
+    activePool.forEach(x => {
+      const s = activeStFn(x);
+      if (tabCounts[s] !== undefined) tabCounts[s]++;
+    });
     const statusPill = st => (st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber");
 
     let contentHtml = "";
@@ -2450,21 +2465,21 @@
                     <tbody>
                       ${leaves
                         .map(({ item: l, idx }) => {
-                          const st = String(l.Status || "PENDING").toUpperCase();
-                          const fromD = l.From_Date || l.From || "";
-                          const toD = l.To_Date || l.To || fromD;
+                          const st = normStatus(l.Status);
+                          const fromD = normDate(l.From_Date || l.From) || String(l.From_Date || l.From || "");
+                          const toD = normDate(l.To_Date || l.To || fromD) || String(l.To_Date || l.To || fromD);
                           const emp = findEmployeeSafe(l.Emp_Code);
                           const bal = emp ? `PL:${emp.PL ?? 0} CL:${emp.CL ?? 0} SL:${emp.SL ?? 0}` : "-";
                           return `
                             <tr>
                               <td><strong>${esc(l.Emp_Code || "-")}</strong></td>
-                              <td>${esc(l.Emp_Name || l.Full_Name || "-")}</td>
+                              <td>${esc(l.Emp_Name || l.Full_Name || (emp && emp.Full_Name) || "-")}</td>
                               <td>${esc(l.Type || l.Leave_Type || "-")} <span class="pill pill-blue">${calcLeaveDays(fromD, toD)}d</span></td>
-                              <td>${esc(fromD || "-")} → ${esc(toD || "-")}</td>
-                              <td style="font-size:0.74rem;color:#475569;">${esc(bal)}</td>
+                              <td style="white-space:nowrap;">${esc(fromD || "-")} → ${esc(toD || "-")}</td>
+                              <td style="font-size:0.74rem;color:#475569;white-space:nowrap;">${esc(bal)}</td>
                               <td>${esc(l.Reason || "-")}</td>
                               <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
-                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-leave-idx="${idx}" data-status="APPROVED">✔</button> <button class="btn btn-danger btn-sm" data-leave-idx="${idx}" data-status="REJECTED">✖</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                              <td style="white-space:nowrap;">${st === "PENDING" ? `<button type="button" class="btn btn-green btn-sm" data-leave-idx="${idx}" data-status="APPROVED">Approve</button> <button type="button" class="btn btn-danger btn-sm" data-leave-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">${st === "APPROVED" ? "✅ Done" : "❌ Rejected"}</span>`}</td>
                             </tr>
                           `;
                         })
@@ -2490,17 +2505,18 @@
                     <tbody>
                       ${missed
                         .map(({ item: m, idx }) => {
-                          const st = String(m.Status || "PENDING").toUpperCase();
+                          const st = normStatus(m.Status);
+                          const mDate = normDate(m.Date) || String(m.Date || "-");
                           return `
                             <tr>
-                              <td>${esc(m.Date || "-")}</td>
+                              <td style="white-space:nowrap;">${esc(mDate)}</td>
                               <td><strong>${esc(m.Emp_Code || "-")}</strong></td>
                               <td>${esc(m.Emp_Name || "-")}</td>
                               <td><span class="pill pill-blue">${esc(m.Type || "-")}</span></td>
                               <td><strong>${esc(m.Time || "-")}</strong></td>
                               <td>${esc(m.Reason || "-")}</td>
                               <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
-                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-missed-idx="${idx}" data-status="APPROVED">✔</button> <button class="btn btn-danger btn-sm" data-missed-idx="${idx}" data-status="REJECTED">✖</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                              <td style="white-space:nowrap;">${st === "PENDING" ? `<button type="button" class="btn btn-green btn-sm" data-missed-idx="${idx}" data-status="APPROVED">Approve</button> <button type="button" class="btn btn-danger btn-sm" data-missed-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">${st === "APPROVED" ? "✅ Done" : "❌ Rejected"}</span>`}</td>
                             </tr>
                           `;
                         })
@@ -2526,15 +2542,16 @@
                     <tbody>
                       ${otLogs
                         .map(({ item: r, idx }) => {
-                          const st = String(r.OT_Status || "PENDING").toUpperCase();
+                          const st = normStatus(r.OT_Status);
+                          const otDate = normDate(r.Date) || String(r.Date || "-");
                           return `
                             <tr>
-                              <td>${esc(r.Date || "-")}</td>
+                              <td style="white-space:nowrap;">${esc(otDate)}</td>
                               <td><strong>${esc(r.Emp_Code || "-")}</strong></td>
                               <td>${esc(r.Full_Name || r.Emp_Name || "-")}</td>
                               <td><strong>${esc(r.OT_Hours || 0)} hrs</strong></td>
                               <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
-                              <td>${st === "PENDING" ? `<button class="btn btn-green btn-sm" data-ot-idx="${idx}" data-status="APPROVED">Approve</button> <button class="btn btn-danger btn-sm" data-ot-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">Decided</span>`}</td>
+                              <td style="white-space:nowrap;">${st === "PENDING" ? `<button type="button" class="btn btn-green btn-sm" data-ot-idx="${idx}" data-status="APPROVED">Approve</button> <button type="button" class="btn btn-danger btn-sm" data-ot-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">${st === "APPROVED" ? "✅ Done" : "❌ Rejected"}</span>`}</td>
                             </tr>
                           `;
                         })
@@ -2611,10 +2628,13 @@
         { id: "face", label: `🧑‍💼 Face Review (${pendFace})` }
       ])}
       <div class="card">
-        <div class="adm-tabs">
-          ${["PENDING", "ALL", "APPROVED", "REJECTED"]
-            .map(t => `<button class="adm-tab ${tab === t ? "active" : ""}" data-app-tab="${t}">${t}</button>`)
-            .join("")}
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div class="adm-tabs" style="margin:0;">
+            ${["PENDING", "ALL", "APPROVED", "REJECTED"]
+              .map(t => `<button type="button" class="adm-tab ${tab === t ? "active" : ""}" data-app-tab="${t}">${t} (${tabCounts[t] ?? 0})</button>`)
+              .join("")}
+          </div>
+          <button type="button" class="btn btn-dark btn-sm" id="appSyncBtn">🔄 Refresh</button>
         </div>
         <div class="adm-toolbar" style="margin-bottom:0;">
           <input id="appSearch" placeholder="🔍 Search Employee Code, Name or Reason..." value="${esc(ADMIN_STATE.approvalQuery)}">
@@ -2671,6 +2691,9 @@
       }
     };
 
+    document.getElementById("appSyncBtn")?.addEventListener("click", () => {
+      if (typeof global.syncAllData === "function") global.syncAllData(true);
+    });
     const searchEl = document.getElementById("appSearch");
     if (searchEl) {
       searchEl.addEventListener("input", ev => {
@@ -2682,24 +2705,42 @@
   }
 
   async function decideLeave(empId, fromDate, status, leaveObj) {
+    const cleanFrom = normDate(fromDate) || String(fromDate || "");
     const target =
       leaveObj ||
       (cloud().leaves || []).find(
-        l => String(l.Emp_Code || "") === String(empId || "") && String(l.From_Date || l.From || "") === String(fromDate || "")
+        l => String(l.Emp_Code || "").toUpperCase().trim() === String(empId || "").toUpperCase().trim() && normDate(l.From_Date || l.From) === cleanFrom
       );
+    const leaveId = target && target.Leave_ID ? String(target.Leave_ID).trim() : "";
     const prevStatus = target ? target.Status : "";
+    const lvType = target ? String(target.Type || target.Leave_Type || "CL").toUpperCase().trim() : "CL";
+    const toD = target ? (normDate(target.To_Date || target.To) || cleanFrom) : cleanFrom;
+    const days = calcLeaveDays(cleanFrom, toD);
+    const emp = findEmployeeSafe(empId);
+    const prevBal = emp && (lvType === "PL" || lvType === "CL" || lvType === "SL") ? Number(emp[lvType] ?? 0) : null;
+
+    // Instant optimistic update + immediate local leave balance deduction!
     if (target) target.Status = status;
+    if (status === "APPROVED" && prevBal !== null && String(prevStatus || "").toUpperCase().trim() !== "APPROVED") {
+      emp[lvType] = Math.max(0, prevBal - days);
+    }
     if (typeof global.saveCloudCache === "function") global.saveCloudCache();
     renderAdmApprovals();
     renderAdmDashboard();
     notifyToast(`⏳ Saving leave ${status}...`);
 
-    const res = await safePostCloud({ action: "UPDATE_LEAVE_STATUS", empId, fromDate, status }, uniqueKey(`LV_${empId}_${status}`), false);
+    const res = await safePostCloud(
+      { action: "UPDATE_LEAVE_STATUS", leaveId, empId, fromDate: cleanFrom, status },
+      uniqueKey(`LV_${empId}_${leaveId || cleanFrom}_${status}`),
+      false
+    );
     if (res.ok) {
-      logLocalAudit("LEAVE_" + status, `${empId} (${fromDate})`);
-      notifyToast(`✅ Leave marked as ${status}.`);
+      logLocalAudit("LEAVE_" + status, `${empId} (${cleanFrom})`);
+      notifyToast(status === "APPROVED" ? `✅ Leave APPROVED (${lvType}${days > 0 && lvType !== "LWP" ? ` -${days}d` : ""})` : `❌ Leave REJECTED for ${empId}.`);
+      renderAdmStaff();
     } else {
       if (target) target.Status = prevStatus;
+      if (prevBal !== null) emp[lvType] = prevBal;
       if (typeof global.saveCloudCache === "function") global.saveCloudCache();
       renderAdmApprovals();
       renderAdmDashboard();
@@ -2708,46 +2749,98 @@
   }
 
   async function bulkApprovePendingLeaves() {
-    const pending = (cloud().leaves || []).filter(l => String(l.Status || "PENDING").toUpperCase() === "PENDING");
+    const pending = (cloud().leaves || []).filter(l => String(l.Status || "PENDING").toUpperCase().trim() === "PENDING");
     if (pending.length === 0) return;
     const ok = await confirmCriticalAction("Bulk Approve Leaves", `Approve all ${pending.length} pending leave applications?`, false);
     if (!ok) return;
 
     let success = 0;
     for (const l of pending) {
-      const fromDate = l.From_Date || l.From || "";
-      const res = await safePostCloud({ action: "UPDATE_LEAVE_STATUS", empId: l.Emp_Code, fromDate, status: "APPROVED" }, uniqueKey(`LV_BULK_${l.Emp_Code}`));
+      const fromDate = normDate(l.From_Date || l.From) || "";
+      const toDate = normDate(l.To_Date || l.To) || fromDate;
+      const leaveId = l.Leave_ID ? String(l.Leave_ID).trim() : "";
+      const res = await safePostCloud(
+        { action: "UPDATE_LEAVE_STATUS", leaveId, empId: l.Emp_Code, fromDate, status: "APPROVED" },
+        uniqueKey(`LV_BULK_${l.Emp_Code}_${leaveId || fromDate}`),
+        false
+      );
       if (res.ok) {
         l.Status = "APPROVED";
+        const lvType = String(l.Type || l.Leave_Type || "CL").toUpperCase().trim();
+        const emp = findEmployeeSafe(l.Emp_Code);
+        if (emp && (lvType === "PL" || lvType === "CL" || lvType === "SL")) {
+          emp[lvType] = Math.max(0, Number(emp[lvType] ?? 0) - calcLeaveDays(fromDate, toDate));
+        }
         success++;
       }
     }
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
     logLocalAudit("BULK_LEAVE_APPROVE", `Approved ${success}/${pending.length} pending leaves`);
     notifyToast(`✅ Bulk approved ${success} of ${pending.length} leaves.`);
     renderAdmApprovals();
     renderAdmDashboard();
+    renderAdmStaff();
   }
 
   async function decideMissedPunch(missedObj, status) {
+    if (!missedObj) return;
+    const reqId = missedObj.Req_ID ? String(missedObj.Req_ID).trim() : "";
+    const mDate = normDate(missedObj.Date) || String(missedObj.Date || "");
+    const prevStatus = missedObj.Status;
+
+    // Instant optimistic update
+    missedObj.Status = status;
+    let addedLocalAtt = null;
+    if (status === "APPROVED" && String(prevStatus || "").toUpperCase().trim() !== "APPROVED") {
+      if (!Array.isArray(cloud().attendance)) cloud().attendance = [];
+      const emp = findEmployeeSafe(missedObj.Emp_Code);
+      addedLocalAtt = {
+        ID: `ATT-MP-LOCAL-${Date.now()}`,
+        Date: mDate,
+        Emp_Code: missedObj.Emp_Code,
+        Full_Name: missedObj.Emp_Name || (emp && emp.Full_Name) || missedObj.Emp_Code,
+        Department: (emp && emp.Department) || "Staff",
+        Type: String(missedObj.Type || "IN").toUpperCase().trim(),
+        Time: String(missedObj.Time || "").replace(/^'/, "").trim(),
+        GPS_Dist_m: 0,
+        GPS_Coords: "REGULARIZED",
+        Source: "MISSED_PUNCH_APPROVED",
+        Remark: `Regularized: ${missedObj.Reason || ""}`
+      };
+      cloud().attendance.push(addedLocalAtt);
+    }
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+    renderAdmApprovals();
+    renderAdmDashboard();
+    notifyToast(`⏳ Saving missed punch ${status}...`);
+
     const res = await safePostCloud(
       {
         action: "UPDATE_MISSED_PUNCH_STATUS",
+        reqId,
         empId: missedObj.Emp_Code,
-        date: missedObj.Date,
+        date: mDate,
         type: missedObj.Type,
         time: missedObj.Time,
         status
       },
-      uniqueKey(`MP_${missedObj.Emp_Code}_${status}`)
+      uniqueKey(`MP_${missedObj.Emp_Code}_${reqId || mDate}_${status}`),
+      false
     );
     if (res.ok) {
-      missedObj.Status = status;
-      logLocalAudit("MISSED_PUNCH_" + status, `${missedObj.Emp_Code} on ${missedObj.Date} (${missedObj.Type} ${missedObj.Time})`);
-      notifyToast(`✅ Missed Punch marked as ${status}.`);
+      if (addedLocalAtt && res.data && res.data.attId) addedLocalAtt.ID = res.data.attId;
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+      logLocalAudit("MISSED_PUNCH_" + status, `${missedObj.Emp_Code} on ${mDate} (${missedObj.Type} ${missedObj.Time})`);
+      notifyToast(status === "APPROVED" ? `✅ Missed Punch APPROVED & added to attendance!` : `❌ Missed Punch REJECTED.`);
+    } else {
+      missedObj.Status = prevStatus;
+      if (addedLocalAtt) {
+        cloud().attendance = (cloud().attendance || []).filter(r => r !== addedLocalAtt);
+      }
+      if (typeof global.saveCloudCache === "function") global.saveCloudCache();
       renderAdmApprovals();
       renderAdmDashboard();
-    } else {
-      notifyToast(`❌ Failed to update Missed Punch: ${res.error || "Backend handler required"}`);
+      notifyToast(`❌ Failed to update Missed Punch: ${res.error || "Unknown error"}`);
     }
   }
 
