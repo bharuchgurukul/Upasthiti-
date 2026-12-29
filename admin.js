@@ -52,6 +52,7 @@
     staffStatus: "Active", // default clean Active view; click Inactive/All to inspect!
     editingEmpCode: "",
     qrIncludeInactive: false,
+    qrSelectedCodes: new Set(),
     photoPreviewUrl: "",
     historyQuery: "",
     historyPriority: "ALL",
@@ -3066,33 +3067,50 @@
       const qrEmps = ADMIN_STATE.qrIncludeInactive
         ? emps
         : emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
+      const selSet = ADMIN_STATE.qrSelectedCodes instanceof Set ? ADMIN_STATE.qrSelectedCodes : new Set();
+      ADMIN_STATE.qrSelectedCodes = selSet;
+      const selCount = qrEmps.filter(e => selSet.has(String(e.Emp_Code || "").toUpperCase())).length;
       contentHtml = `
         <div class="card">
           <div class="card-header">
             <span>📱 Printable Staff QR Code Badges (${qrEmps.length})</span>
-            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;margin:0;cursor:pointer;"><input type="checkbox" id="qrIncInactive" ${ADMIN_STATE.qrIncludeInactive ? "checked" : ""} style="width:auto;margin:0;"> Include Inactive</label>
-              <button type="button" class="btn btn-dark btn-sm" id="printQrBadgesBtn">🖨️ Print Badges (${qrEmps.length})</button>
+              <button type="button" class="btn btn-outline btn-sm" id="qrToggleAllBtn">${selCount === qrEmps.length && qrEmps.length > 0 ? "Clear Selection" : "Select All"}</button>
+              ${selCount > 0 ? `<button type="button" class="btn btn-primary btn-sm" id="printQrSelectedBtn">🖨️ Print / PDF Selected (${selCount})</button>` : ""}
+              <button type="button" class="btn btn-dark btn-sm" id="printQrBadgesBtn">🖨️ Print / PDF All (${qrEmps.length})</button>
             </div>
           </div>
           <p style="font-size:0.8rem;color:#64748b;margin:0 0 12px;">
-            Shows <strong>Active staff</strong> by default so ex-staff badges are not accidentally printed. Scan using <strong>Shared Kiosk → QR + Face (40m)</strong>.
+            Click <strong>Print / PDF</strong> on any card to save/print just <strong>1 individual badge</strong> (choose <em>Destination → Save as PDF</em> for PDF download), or tick checkboxes for selected staff.
           </p>
-          <div id="qrBadgesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(195px,1fr));gap:12px;">
+          <div id="qrBadgesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:12px;">
             ${qrEmps.map(e => {
               const code = String(e.Emp_Code || "").toUpperCase();
               const qrPayload = encodeURIComponent(`GURUKUL:${code}`);
-              const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${qrPayload}`;
+              const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${qrPayload}`;
               const pUrl = safeUrl(e.Photo_URL);
+              const initial = esc(String(e.Full_Name || code || "S")[0]).toUpperCase();
+              const isSel = selSet.has(code);
               return `
-                <div style="border:2px solid #0f172a;border-radius:12px;padding:12px;text-align:center;background:#fff;page-break-inside:avoid;">
-                  <img src="icons/gurukul-emblem.png" alt="Logo" style="width:36px;height:36px;object-fit:contain;margin:0 auto 4px;display:block;border-radius:8px;">
-                  <div style="font-size:0.6rem;font-weight:900;color:#b91c1c;letter-spacing:0.3px;line-height:1.25;">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL, BHARUCH</div>
-                  ${pUrl ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" data-view-photo="${esc(pUrl)}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:6px auto 4px;display:block;cursor:pointer;" title="Click to enlarge photo">` : ""}
-                  <img src="${qrSrc}" alt="QR ${esc(code)}" style="width:130px;height:130px;margin:4px auto;display:block;border:1px solid #e2e8f0;border-radius:8px;padding:4px;" />
-                  <div style="font-weight:900;font-size:0.95rem;color:#0f172a;">${esc(e.Full_Name || code)}</div>
-                  <div style="font-size:0.78rem;font-weight:800;color:#2563eb;">${esc(code)}</div>
-                  <div style="font-size:0.7rem;color:#64748b;">${esc(e.Department || "Staff")}</div>
+                <div class="qr-badge-card" data-qr-card="${esc(code)}" style="border:2px solid ${isSel ? "#ea580c" : "#0f172a"};border-radius:12px;padding:12px;text-align:center;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:space-between;page-break-inside:avoid;position:relative;">
+                  <label class="qr-no-print" style="position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:4px;cursor:pointer;margin:0;" title="Select for bulk print">
+                    <input type="checkbox" data-qr-sel="${esc(code)}" ${isSel ? "checked" : ""} style="width:16px;height:16px;margin:0;">
+                  </label>
+                  <div style="width:100%;">
+                    <img src="icons/gurukul-emblem.png" alt="Logo" style="width:36px;height:36px;object-fit:contain;margin:0 auto 4px;display:block;border-radius:8px;">
+                    <div style="font-size:0.6rem;font-weight:900;color:#b91c1c;letter-spacing:0.3px;line-height:1.25;">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL, BHARUCH</div>
+                    ${pUrl
+                      ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" data-view-photo="${esc(pUrl)}" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:7px auto 5px;display:block;cursor:pointer;" title="Click to enlarge photo">`
+                      : `<div style="width:52px;height:52px;border-radius:50%;background:#e0f2fe;color:#0369a1;font-weight:900;font-size:1.25rem;display:flex;align-items:center;justify-content:center;border:2px solid #0f172a;margin:7px auto 5px;">${initial}</div>`}
+                    <img src="${qrSrc}" alt="QR ${esc(code)}" style="width:136px;height:136px;margin:4px auto;display:block;border:1px solid #e2e8f0;border-radius:8px;padding:4px;background:#fff;" />
+                    <div style="font-weight:900;font-size:0.95rem;color:#0f172a;margin-top:2px;">${esc(e.Full_Name || code)}</div>
+                    <div style="font-size:0.78rem;font-weight:800;color:#2563eb;">${esc(code)}</div>
+                    <div style="font-size:0.7rem;color:#64748b;margin-bottom:8px;">${esc(e.Department || "Staff")}</div>
+                  </div>
+                  <div class="qr-no-print" style="display:flex;gap:6px;width:100%;padding-top:8px;border-top:1px dashed #cbd5e1;">
+                    <button type="button" class="btn btn-dark btn-sm" style="flex:1;padding:6px 8px;font-size:0.74rem;" data-qr-print-one="${esc(code)}">🖨️ Print / Save PDF</button>
+                  </div>
                 </div>
               `;
             }).join("")}
@@ -3154,6 +3172,11 @@
         await resetStaffDeviceLock(rDevBtn.getAttribute("data-reset-dev"));
         return;
       }
+      const qrOneBtn = ev.target.closest("[data-qr-print-one]");
+      if (qrOneBtn) {
+        openQrPrintWindow([qrOneBtn.getAttribute("data-qr-print-one")]);
+        return;
+      }
       const calBtn = ev.target.closest("[data-staff-cal]");
       if (calBtn) {
         ADMIN_STATE.calendar.empCode = String(calBtn.getAttribute("data-staff-cal") || "").toUpperCase();
@@ -3171,6 +3194,27 @@
     document.getElementById("qrIncInactive")?.addEventListener("change", ev => {
       ADMIN_STATE.qrIncludeInactive = ev.target.checked;
       renderAdmStaff();
+    });
+    box.querySelectorAll("[data-qr-sel]").forEach(chk => {
+      chk.addEventListener("change", () => {
+        const c = String(chk.getAttribute("data-qr-sel") || "").toUpperCase();
+        if (chk.checked) ADMIN_STATE.qrSelectedCodes.add(c);
+        else ADMIN_STATE.qrSelectedCodes.delete(c);
+        renderAdmStaff();
+      });
+    });
+    document.getElementById("qrToggleAllBtn")?.addEventListener("click", () => {
+      const qrList = ADMIN_STATE.qrIncludeInactive
+        ? emps
+        : emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
+      const allSelected = qrList.length > 0 && qrList.every(e => ADMIN_STATE.qrSelectedCodes.has(String(e.Emp_Code || "").toUpperCase()));
+      if (allSelected) ADMIN_STATE.qrSelectedCodes.clear();
+      else qrList.forEach(e => ADMIN_STATE.qrSelectedCodes.add(String(e.Emp_Code || "").toUpperCase()));
+      renderAdmStaff();
+    });
+    document.getElementById("printQrSelectedBtn")?.addEventListener("click", () => {
+      const codes = Array.from(ADMIN_STATE.qrSelectedCodes || []);
+      if (codes.length > 0) openQrPrintWindow(codes);
     });
     document.getElementById("bqApplyBtn")?.addEventListener("click", applyBulkLeaveQuotas);
     document.getElementById("stDeleteBtn")?.addEventListener("click", () => {
@@ -3201,12 +3245,10 @@
     const printQrBtn = document.getElementById("printQrBadgesBtn");
     if (printQrBtn) {
       printQrBtn.addEventListener("click", () => {
-        const grid = document.getElementById("qrBadgesGrid");
-        if (!grid) return;
-        const w = window.open("", "_blank", "width=850,height=650");
-        if (!w) return alert("Allow popups to print QR badges.");
-        w.document.write(`<!DOCTYPE html><html><head><title>Staff QR Badges</title><style>body{font-family:sans-serif;padding:16px;}</style></head><body><h2 style="text-align:center;">Shree Swaminarayan Gurukul International School, Bharuch — Staff QR Badges</h2>${grid.outerHTML}<script>setTimeout(()=>window.print(),600);<\/script></body></html>`);
-        w.document.close();
+        const qrList = ADMIN_STATE.qrIncludeInactive
+          ? emps
+          : emps.filter(e => String(e.Status || "Active").toLowerCase() === "active");
+        openQrPrintWindow(qrList.map(e => String(e.Emp_Code || "").toUpperCase()));
       });
     }
 
@@ -3242,6 +3284,98 @@
         }
       });
     }
+  }
+
+  function openQrPrintWindow(empCodes) {
+    const codes = Array.isArray(empCodes) ? empCodes.map(c => String(c || "").toUpperCase()).filter(Boolean) : [];
+    if (codes.length === 0) return alert("No staff selected to print.");
+    const list = codes.map(c => findEmployeeSafe(c)).filter(Boolean);
+    if (list.length === 0) return alert("Selected staff record(s) not found.");
+
+    const isSingle = list.length === 1;
+    const baseHref = window.location.href.split("#")[0].split("?")[0].replace(/[^/]*$/, "");
+    const titleText = isSingle
+      ? `QR Badge — ${list[0].Full_Name || list[0].Emp_Code} (${list[0].Emp_Code})`
+      : `Staff QR Badges (${list.length}) — Gurukul Bharuch`;
+
+    const cardsHtml = list.map(e => {
+      const code = String(e.Emp_Code || "").toUpperCase();
+      const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${encodeURIComponent(`GURUKUL:${code}`)}`;
+      const pUrl = safeUrl(e.Photo_URL);
+      const initial = esc(String(e.Full_Name || code || "S")[0]).toUpperCase();
+      return `
+        <div class="id-card">
+          <img src="${esc(baseHref)}icons/gurukul-emblem.png" alt="Logo" class="emblem">
+          <div class="school">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL, BHARUCH</div>
+          ${pUrl
+            ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" class="photo">`
+            : `<div class="photo initial">${initial}</div>`}
+          <img src="${qrSrc}" alt="QR ${esc(code)}" class="qr">
+          <div class="name">${esc(e.Full_Name || code)}</div>
+          <div class="code">${esc(code)}</div>
+          <div class="dept">${esc(e.Department || "Staff")}</div>
+        </div>
+      `;
+    }).join("");
+
+    const w = window.open("", "_blank", isSingle ? "width=520,height=640" : "width=900,height=720");
+    if (!w) return alert("Please allow popups to open Print / Save PDF preview.");
+
+    w.document.write(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>${esc(titleText)}</title>
+<style>
+  *{box-sizing:border-box;}
+  body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;margin:0;padding:18px;background:#f8fafc;color:#0f172a;}
+  .toolbar{display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;padding:10px 14px;background:#0f172a;color:#fff;border-radius:10px;}
+  .toolbar button{padding:8px 14px;border:none;border-radius:8px;font-weight:800;cursor:pointer;font-size:13px;}
+  .btn-print{background:#ea580c;color:#fff;}
+  .btn-close{background:#334155;color:#fff;}
+  .hint{font-size:12px;color:#cbd5e1;}
+  .grid{display:flex;flex-wrap:wrap;justify-content:center;gap:14px;}
+  .id-card{
+    width:54mm;min-height:85.6mm;
+    background:#fff;border:1.8px solid #0f172a;border-radius:4mm;
+    padding:4mm 3.5mm;text-align:center;
+    display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+    page-break-inside:avoid;break-inside:avoid;
+    box-shadow:0 4px 14px rgba(15,23,42,.08);
+  }
+  .emblem{width:11mm;height:11mm;object-fit:contain;border-radius:2mm;}
+  .school{font-size:6.2pt;font-weight:900;color:#b91c1c;line-height:1.25;letter-spacing:.2px;margin:1.5mm 0;}
+  .photo{width:14mm;height:14mm;border-radius:50%;object-fit:cover;border:1.4px solid #0f172a;margin:1mm auto;}
+  .photo.initial{display:flex;align-items:center;justify-content:center;background:#e0f2fe;color:#0369a1;font-weight:900;font-size:13pt;}
+  .qr{width:34mm;height:34mm;border:1px solid #cbd5e1;border-radius:2mm;padding:1mm;background:#fff;margin:1.5mm auto;}
+  .name{font-size:9.5pt;font-weight:900;color:#0f172a;line-height:1.15;margin-top:1mm;}
+  .code{font-size:8pt;font-weight:800;color:#2563eb;margin-top:.5mm;}
+  .dept{font-size:6.8pt;color:#475569;margin-top:.5mm;}
+  @media print{
+    body{background:#fff;padding:6mm;}
+    .toolbar{display:none !important;}
+    .id-card{box-shadow:none;}
+  }
+</style></head>
+<body>
+  <div class="toolbar">
+    <button class="btn-print" onclick="window.print()">🖨️ Print / Save as PDF</button>
+    <button class="btn-close" onclick="window.close()">✖ Close</button>
+    <span class="hint">Tip: In Print dialog choose Destination → <strong>Save as PDF</strong></span>
+  </div>
+  <div class="grid">${cardsHtml}</div>
+  <script>
+    (function(){
+      var imgs = Array.prototype.slice.call(document.images);
+      if(!imgs.length){ setTimeout(function(){ window.print(); }, 250); return; }
+      var done = 0;
+      function check(){ done++; if(done >= imgs.length) setTimeout(function(){ window.print(); }, 250); }
+      imgs.forEach(function(im){
+        if(im.complete) check();
+        else { im.addEventListener("load", check); im.addEventListener("error", check); }
+      });
+      setTimeout(function(){ if(done < imgs.length) window.print(); }, 2800);
+    })();
+  <\/script>
+</body></html>`);
+    w.document.close();
   }
 
   function openStaffDetailModal(code) {
