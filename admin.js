@@ -3022,7 +3022,7 @@
               return `
                 <div style="border:2px solid #0f172a;border-radius:12px;padding:12px;text-align:center;background:#fff;page-break-inside:avoid;">
                   <img src="icons/gurukul-emblem.png" alt="Logo" style="width:36px;height:36px;object-fit:contain;margin:0 auto 4px;display:block;border-radius:8px;">
-                  <div style="font-size:0.62rem;font-weight:800;color:#b91c1c;letter-spacing:0.5px;">SHREE SWAMINARAYAN GURUKUL</div>
+                  <div style="font-size:0.6rem;font-weight:900;color:#b91c1c;letter-spacing:0.3px;line-height:1.25;">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL, BHARUCH</div>
                   ${pUrl ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" data-view-photo="${esc(pUrl)}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:6px auto 4px;display:block;cursor:pointer;" title="Click to enlarge photo">` : ""}
                   <img src="${qrSrc}" alt="QR ${esc(code)}" style="width:130px;height:130px;margin:4px auto;display:block;border:1px solid #e2e8f0;border-radius:8px;padding:4px;" />
                   <div style="font-weight:900;font-size:0.95rem;color:#0f172a;">${esc(e.Full_Name || code)}</div>
