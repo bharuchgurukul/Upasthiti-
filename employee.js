@@ -1515,6 +1515,26 @@
   // ------------------------------------------------------------------------
   // 4. PAGE 3: MY LEAVES (BALANCE + VALIDATION + HISTORY)
   // ------------------------------------------------------------------------
+  // Auto-detects legacy shifted Leaves rows where To_Date was deleted (Reason="PENDING", Status="2026-12-29 15:08:52")
+  function normalizeLeaveRow(l) {
+    const fromD = normDate(l.From_Date || l.From) || String(l.From_Date || l.From || "").trim();
+    let toD = normDate(l.To_Date || l.To) || String(l.To_Date || l.To || "").trim();
+    let reason = String(l.Reason || "").trim();
+    let status = String(l.Status || "").toUpperCase().trim();
+    const rUpper = reason.toUpperCase();
+    const isShifted =
+      (rUpper === "PENDING" || rUpper === "APPROVED" || rUpper === "REJECTED" || rUpper === "CANCELLED") &&
+      (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(status) || !status);
+    if (isShifted) {
+      reason = toD;
+      toD = fromD;
+      status = rUpper;
+    }
+    if (!toD) toD = fromD;
+    if (!status) status = "PENDING";
+    return { fromD, toD, reason, status, isShifted };
+  }
+
   function renderEmpLeavesPage() {
     const box = document.getElementById("page-emp-leaves");
     if (!box) return;
@@ -1566,13 +1586,15 @@
               : `
                 <div class="table-wrap">
                   <table style="min-width:100%;">
-                    <thead><tr><th>Type</th><th>Dates</th><th>Reason</th><th>Status</th></tr></thead>
+                    <thead><tr><th>Type</th><th>Dates</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
                     <tbody>
                       ${myLeaves
-                        .map(l => {
-                          const st = String(l.Status || "PENDING").toUpperCase();
-                          const pill = st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber";
-                          return `<tr><td><strong>${esc(l.Type || l.Leave_Type || "-")}</strong></td><td>${esc(l.From_Date || l.From || "-")} → ${esc(l.To_Date || l.To || "-")}</td><td>${esc(l.Reason || "-")}</td><td><span class="pill ${pill}">${esc(st)}</span></td></tr>`;
+                        .map((l, i) => {
+                          const nl = normalizeLeaveRow(l);
+                          const st = nl.status;
+                          const pill = st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : st === "CANCELLED" ? "pill-purple" : "pill-amber";
+                          const lid = String(l.Leave_ID || "").trim();
+                          return `<tr><td><strong>${esc(l.Type || l.Leave_Type || "-")}</strong></td><td style="white-space:nowrap;">${esc(nl.fromD || "-")} → ${esc(nl.toD || "-")}</td><td>${esc(nl.reason || "-")}</td><td><span class="pill ${pill}">${esc(st)}</span></td><td>${st === "PENDING" ? `<button type="button" class="btn btn-outline btn-sm" style="color:#dc2626;border-color:#fca5a5;" data-cancel-leave="${esc(lid)}" data-cancel-from="${esc(nl.fromD)}">↩️ Pull Back</button>` : "—"}</td></tr>`;
                         })
                         .join("")}
                     </tbody>
@@ -1597,6 +1619,42 @@
     document.getElementById("lvFrom").addEventListener("change", updatePreview);
     document.getElementById("lvTo").addEventListener("change", updatePreview);
     document.getElementById("lvSubmitBtn").addEventListener("click", submitEmpLeave);
+    box.onclick = async ev => {
+      const cBtn = ev.target.closest("[data-cancel-leave]");
+      if (!cBtn) return;
+      const lid = cBtn.getAttribute("data-cancel-leave") || "";
+      const fromD = cBtn.getAttribute("data-cancel-from") || "";
+      await cancelEmpLeave(lid, fromD, cBtn);
+    };
+  }
+
+  async function cancelEmpLeave(leaveId, fromDate, btnEl) {
+    const user = getFreshEmpUser();
+    if (!user) return;
+    if (!confirm(`Pull back (cancel) your PENDING leave for ${fromDate}?`)) return;
+    const prevTxt = btnEl ? btnEl.textContent : "";
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = "⏳..."; }
+    const res = await safePost(
+      { action: "CANCEL_LEAVE", empId: user.Emp_Code, leaveId, fromDate },
+      `CANCEL_LV_${user.Emp_Code}_${leaveId || fromDate}_${Date.now()}`
+    );
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = prevTxt; }
+    if (!res.ok) return alert(`❌ Could not pull back leave: ${res.error || "Unknown error"}`);
+
+    const target = (cloud().leaves || []).find(l => {
+      const sameEmp = String(l.Emp_Code || "").toUpperCase().trim() === String(user.Emp_Code || "").toUpperCase().trim();
+      if (!sameEmp) return false;
+      if (leaveId && String(l.Leave_ID || "").trim() === leaveId) return true;
+      return !leaveId && normDate(l.From_Date || l.From) === normDate(fromDate);
+    });
+    if (target) {
+      const nl = normalizeLeaveRow(target);
+      if (nl.isShifted) target.Reason = "CANCELLED";
+      else target.Status = "CANCELLED";
+    }
+    if (typeof global.saveCloudCache === "function") global.saveCloudCache();
+    notifyPopup("↩️ Leave Pulled Back", `<p>Your pending leave for <strong>${esc(fromDate)}</strong> has been cancelled.</p>`);
+    renderEmpLeavesPage();
   }
 
   function getFreshEmpUser() {

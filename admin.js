@@ -2395,6 +2395,26 @@
     const tab = ADMIN_STATE.approvalTab;
     const q = ADMIN_STATE.approvalQuery.trim().toLowerCase();
 
+    // Detect shifted Leaves rows (where Google Sheet missed To_Date -> Reason holds PENDING & Status holds Timestamp)
+    const parseLeaveRow = l => {
+      const fromD = normDate(l.From_Date || l.From) || String(l.From_Date || l.From || "").trim();
+      let toD = normDate(l.To_Date || l.To) || String(l.To_Date || l.To || "").trim();
+      let reason = String(l.Reason || "").trim();
+      let status = String(l.Status || "").toUpperCase().trim();
+      const rUpper = reason.toUpperCase();
+      const isShifted =
+        (rUpper === "PENDING" || rUpper === "APPROVED" || rUpper === "REJECTED" || rUpper === "CANCELLED") &&
+        (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(status) || !status);
+      if (isShifted) {
+        reason = toD;
+        toD = fromD;
+        status = rUpper;
+      }
+      if (!toD) toD = fromD;
+      if (!status) status = "PENDING";
+      return { fromD, toD, reason, status, isShifted };
+    };
+
     const normStatus = val => String(val || "PENDING").toUpperCase().trim();
     const filterList = (list, stFn, txtFn) =>
       list.filter(item => {
@@ -2404,7 +2424,7 @@
         return true;
       });
 
-    const allLeaves = (cloud().leaves || []).map((item, idx) => ({ item, idx })).reverse();
+    const allLeaves = (cloud().leaves || []).map((item, idx) => ({ item, idx, nl: parseLeaveRow(item) })).reverse();
     const allMissed = (cloud().missedPunch || []).map((item, idx) => ({ item, idx })).reverse();
     const allOt = (cloud().attendance || [])
       .map((item, idx) => ({ item, idx }))
@@ -2422,30 +2442,33 @@
       .filter(({ item }) => Boolean(faceStatusOf(item)))
       .reverse();
 
-    const leaves = filterList(allLeaves, x => x.item.Status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || x.item.Full_Name || ""} ${x.item.Reason || ""}`);
+    const leaves = filterList(allLeaves, x => x.nl.status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || x.item.Full_Name || ""} ${x.nl.reason || ""}`);
     const missed = filterList(allMissed, x => x.item.Status, x => `${x.item.Emp_Code || ""} ${x.item.Emp_Name || ""} ${x.item.Reason || ""}`);
     const otLogs = filterList(allOt, x => x.item.OT_Status || "PENDING", x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || x.item.Emp_Name || ""}`);
     const faceLogs = filterList(allFace, x => faceStatusOf(x.item), x => `${x.item.Emp_Code || ""} ${x.item.Full_Name || ""} ${x.item.Remark || ""}`);
 
-    const pendLv = allLeaves.filter(x => normStatus(x.item.Status) === "PENDING").length;
+    const pendLv = allLeaves.filter(x => x.nl.status === "PENDING").length;
     const pendMp = allMissed.filter(x => normStatus(x.item.Status) === "PENDING").length;
     const pendOt = allOt.filter(x => normStatus(x.item.OT_Status || "PENDING") === "PENDING").length;
     const pendFace = allFace.filter(x => faceStatusOf(x.item) === "PENDING").length;
+    const hasShiftedLeaves = allLeaves.some(x => x.nl.isShifted);
 
     // Live per-status counts for the currently active queue!
     const activePool = layer === "leaves" ? allLeaves : layer === "missed" ? allMissed : layer === "ot" ? allOt : allFace;
     const activeStFn = x =>
-      layer === "ot"
-        ? normStatus(x.item.OT_Status || "PENDING")
-        : layer === "face"
-          ? faceStatusOf(x.item)
-          : normStatus(x.item.Status);
+      layer === "leaves"
+        ? x.nl.status
+        : layer === "ot"
+          ? normStatus(x.item.OT_Status || "PENDING")
+          : layer === "face"
+            ? faceStatusOf(x.item)
+            : normStatus(x.item.Status);
     const tabCounts = { PENDING: 0, ALL: activePool.length, APPROVED: 0, REJECTED: 0 };
     activePool.forEach(x => {
       const s = activeStFn(x);
       if (tabCounts[s] !== undefined) tabCounts[s]++;
     });
-    const statusPill = st => (st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber");
+    const statusPill = st => (st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : st === "CANCELLED" ? "pill-purple" : "pill-amber");
 
     let contentHtml = "";
     if (layer === "leaves") {
@@ -2464,10 +2487,10 @@
                     <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Dates</th><th>Balance</th><th>Reason</th><th>Status</th><th>Action</th></tr></thead>
                     <tbody>
                       ${leaves
-                        .map(({ item: l, idx }) => {
-                          const st = normStatus(l.Status);
-                          const fromD = normDate(l.From_Date || l.From) || String(l.From_Date || l.From || "");
-                          const toD = normDate(l.To_Date || l.To || fromD) || String(l.To_Date || l.To || fromD);
+                        .map(({ item: l, idx, nl }) => {
+                          const st = nl.status;
+                          const fromD = nl.fromD;
+                          const toD = nl.toD;
                           const emp = findEmployeeSafe(l.Emp_Code);
                           const bal = emp ? `PL:${emp.PL ?? 0} CL:${emp.CL ?? 0} SL:${emp.SL ?? 0}` : "-";
                           return `
@@ -2477,9 +2500,9 @@
                               <td>${esc(l.Type || l.Leave_Type || "-")} <span class="pill pill-blue">${calcLeaveDays(fromD, toD)}d</span></td>
                               <td style="white-space:nowrap;">${esc(fromD || "-")} → ${esc(toD || "-")}</td>
                               <td style="font-size:0.74rem;color:#475569;white-space:nowrap;">${esc(bal)}</td>
-                              <td>${esc(l.Reason || "-")}</td>
+                              <td>${esc(nl.reason || "-")}</td>
                               <td><span class="pill ${statusPill(st)}">${esc(st)}</span></td>
-                              <td style="white-space:nowrap;">${st === "PENDING" ? `<button type="button" class="btn btn-green btn-sm" data-leave-idx="${idx}" data-status="APPROVED">Approve</button> <button type="button" class="btn btn-danger btn-sm" data-leave-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">${st === "APPROVED" ? "✅ Done" : "❌ Rejected"}</span>`}</td>
+                              <td style="white-space:nowrap;">${st === "PENDING" ? `<button type="button" class="btn btn-green btn-sm" data-leave-idx="${idx}" data-status="APPROVED">Approve</button> <button type="button" class="btn btn-danger btn-sm" data-leave-idx="${idx}" data-status="REJECTED">Reject</button>` : `<span style="font-size:0.74rem;color:#64748b;">${st === "APPROVED" ? "✅ Approved" : st === "REJECTED" ? "❌ Rejected" : st === "CANCELLED" ? "↩️ Pulled Back" : esc(st)}</span>`}</td>
                             </tr>
                           `;
                         })
@@ -2620,7 +2643,27 @@
       `;
     }
 
+    const totalPendingAll = pendLv + pendMp + pendOt + pendFace;
     box.innerHTML = `
+      ${
+        totalPendingAll > 0
+          ? `<div class="card" style="background:linear-gradient(90deg,#fff7ed,#fef3c7);border:1.5px solid #f59e0b;color:#92400e;padding:10px 14px;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <span style="font-weight:800;font-size:0.86rem;">🔔 ${totalPendingAll} Pending Request(s) waiting for Admin action:
+                ${pendLv > 0 ? `<strong>${pendLv} Leave</strong> • ` : ""}
+                ${pendMp > 0 ? `<strong>${pendMp} Missed Punch</strong> • ` : ""}
+                ${pendOt > 0 ? `<strong>${pendOt} OT</strong> • ` : ""}
+                ${pendFace > 0 ? `<strong>${pendFace} Face Review</strong>` : ""}
+              </span>
+            </div>`
+          : ""
+      }
+      ${
+        hasShiftedLeaves
+          ? `<div class="card" style="background:#fef2f2;border:1.5px solid #ef4444;color:#991b1b;padding:10px 14px;margin-bottom:12px;font-size:0.82rem;font-weight:700;">
+              ⚠️ Your Google Sheet <strong>Leaves</strong> tab is missing the <strong>To_Date</strong> column (columns shifted left). Run <em>🏫 Gurukul Payroll → 📝 Repair Leaves Sheet</em> once in Google Sheets to permanently fix it! (Shown properly below using auto-recovery.)
+            </div>`
+          : ""
+      }
       ${renderLayerBar("approvals", [
         { id: "leaves", label: `📝 Leaves (${pendLv})` },
         { id: "missed", label: `⏱️ Missed Punch (${pendMp})` },
