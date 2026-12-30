@@ -774,7 +774,7 @@
       #gurukulNetHud.online .hud-dot{background:#22c55e;box-shadow:0 0 8px #22c55e;}
       #gurukulNetHud.offline .hud-dot{background:#ef4444;box-shadow:0 0 8px #ef4444;}
       #gurukulNetHud.syncing .hud-dot{background:#38bdf8;box-shadow:0 0 8px #38bdf8;}
-      @media(max-width:640px){#gurukulNetHud{bottom:68px;right:10px;}}
+      @media(max-width:640px){#gurukulNetHud{bottom:66px;right:8px;padding:4px 9px;font-size:0.64rem;opacity:0.88;}}
     `;
     document.head.appendChild(style);
     _hudStylesInjected = true;

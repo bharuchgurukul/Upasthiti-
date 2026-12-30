@@ -830,21 +830,36 @@
               : (() => {
                   const row = buildOneRowSummary(myTodayLogs);
                   return `
-                    <div class="table-wrap">
-                      <table style="min-width:620px;">
-                        <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
-                        <tbody>
-                          <tr>
-                            <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
-                            <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
-                            <td style="white-space:nowrap;">${row.timingHtml} ${row.syncTag}</td>
-                            <td><strong>${esc(row.dutyText)}</strong></td>
-                            <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
-                            <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
-                            <td style="white-space:nowrap;">${row.photosHtml}</td>
-                          </tr>
-                        </tbody>
-                      </table>
+                    <div class="emp-summary-desktop">
+                      <div class="table-wrap">
+                        <table style="min-width:100%;">
+                          <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
+                          <tbody>
+                            <tr>
+                              <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
+                              <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
+                              <td>${row.timingHtml} ${row.syncTag}</td>
+                              <td><strong>${esc(row.dutyText)}</strong></td>
+                              <td>${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
+                              <td style="font-size:.74rem;">${esc(row.gpsText)}</td>
+                              <td>${row.photosHtml}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                    <div class="emp-summary-mobile">
+                      <div class="emp-sum-grid">
+                        <div class="emp-sum-tile"><small>IN Time</small><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></div>
+                        <div class="emp-sum-tile"><small>OUT Time</small><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></div>
+                        <div class="emp-sum-tile"><small>Work Hrs</small><strong>${esc(row.dutyText)}</strong></div>
+                        <div class="emp-sum-tile"><small>OT (2h+)</small><strong>${row.otText !== "—" ? esc(row.otText) : "—"}</strong></div>
+                      </div>
+                      <div class="emp-sum-meta">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>Timing:</strong> ${row.timingHtml} ${row.syncTag}</div>
+                        <div><strong>GPS:</strong> ${esc(row.gpsText)}</div>
+                        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><strong>Photos:</strong> ${row.photosHtml}</div>
+                      </div>
                     </div>
                   `;
                 })()
@@ -1390,21 +1405,36 @@
             st.logs.length === 0
               ? `<p style="font-size:.82rem;color:#64748b;margin:0;">No punches recorded on ${esc(ds)}.</p>`
               : `
-                <div class="table-wrap">
-                  <table style="min-width:600px;">
-                    <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
-                    <tbody>
-                      <tr>
-                        <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
-                        <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
-                        <td style="white-space:nowrap;">${row.timingHtml}</td>
-                        <td><strong>${esc(row.dutyText)}</strong></td>
-                        <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
-                        <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
-                        <td style="white-space:nowrap;">${row.photosHtml}</td>
-                      </tr>
-                    </tbody>
-                  </table>
+                <div class="emp-summary-desktop">
+                  <div class="table-wrap">
+                    <table style="min-width:100%;">
+                      <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
+                      <tbody>
+                        <tr>
+                          <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
+                          <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
+                          <td>${row.timingHtml}</td>
+                          <td><strong>${esc(row.dutyText)}</strong></td>
+                          <td>${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
+                          <td style="font-size:.74rem;">${esc(row.gpsText)}</td>
+                          <td>${row.photosHtml}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div class="emp-summary-mobile">
+                  <div class="emp-sum-grid">
+                    <div class="emp-sum-tile"><small>IN Time</small><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></div>
+                    <div class="emp-sum-tile"><small>OUT Time</small><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></div>
+                    <div class="emp-sum-tile"><small>Work Hrs</small><strong>${esc(row.dutyText)}</strong></div>
+                    <div class="emp-sum-tile"><small>OT (2h+)</small><strong>${row.otText !== "—" ? esc(row.otText) : "—"}</strong></div>
+                  </div>
+                  <div class="emp-sum-meta">
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>Timing:</strong> ${row.timingHtml}</div>
+                    <div><strong>GPS:</strong> ${esc(row.gpsText)}</div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><strong>Photos:</strong> ${row.photosHtml}</div>
+                  </div>
                 </div>
               `
           }
