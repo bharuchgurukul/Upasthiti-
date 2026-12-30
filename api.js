@@ -1620,6 +1620,22 @@
     return h > 0 ? `${h}h ${r}m` : `${r}m`;
   }
 
+  function toProperCase(str) {
+    const s = String(str ?? "").trim();
+    if (!s) return "";
+    return s.toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase());
+  }
+
+  function normalizeDeptName(dept) {
+    const raw = String(dept ?? "").trim();
+    if (!raw) return "Staff";
+    const up = raw.toUpperCase();
+    if (up === "ADMIN" || up === "ADM" || up === "ADMINISTRATOR" || up === "ADMINISTRATION") {
+      return "Administration";
+    }
+    return toProperCase(raw);
+  }
+
   function computeDutyAndOt(inTimeStr, outTimeStr, settingsOverride) {
     const s = settingsOverride || (global.CLOUD && global.CLOUD.settings) || {};
     const shiftStartMins = parseTimeMinsSafe(s.LATE_CUTOFF_TIME || "08:00");
@@ -1627,6 +1643,10 @@
     const otMinMins = Math.max(
       0,
       Number(s.OT_MIN_EXTRA_MINS !== undefined && s.OT_MIN_EXTRA_MINS !== "" ? s.OT_MIN_EXTRA_MINS : 120)
+    );
+    const otGraceMins = Math.max(
+      0,
+      Number(s.OT_GRACE_MINS !== undefined && s.OT_GRACE_MINS !== "" ? s.OT_GRACE_MINS : 0)
     );
     const shiftDurMins =
       shiftStartMins !== null && shiftEndMins !== null && shiftEndMins > shiftStartMins
@@ -1638,16 +1658,22 @@
     const totalStayMins = inMins !== null && outMins !== null && outMins > inMins ? outMins - inMins : 0;
     const extraPastEnd = outMins !== null && shiftEndMins !== null && outMins > shiftEndMins ? outMins - shiftEndMins : 0;
     const extraPastShift = totalStayMins > shiftDurMins ? totalStayMins - shiftDurMins : 0;
-    const rawExtraMins = inMins !== null ? Math.min(extraPastEnd, extraPastShift) : extraPastEnd;
-    const otMins = rawExtraMins >= otMinMins ? rawExtraMins : 0;
+    // Calculate OT strictly from TOTAL Work Hrs above shift duration (so early arrivals who work 11h+ still earn OT!)
+    const rawExtraMins = inMins !== null && totalStayMins > 0 ? extraPastShift : extraPastEnd;
+    const meetsThreshold = otMinMins === 0 ? rawExtraMins > 0 : rawExtraMins >= Math.max(0, otMinMins - otGraceMins);
+    const otMins = meetsThreshold
+      ? (rawExtraMins < otMinMins ? otMinMins : rawExtraMins)
+      : 0;
     // Keep regular Working Hrs strictly separate from Overtime!
-    const dutyMins = otMins > 0 ? Math.max(0, totalStayMins - otMins) : totalStayMins;
+    const dutyMins = otMins > 0 && inMins !== null ? Math.min(totalStayMins, shiftDurMins) : totalStayMins;
     return {
       totalStayMins,
       dutyMins,
       otMins,
       extraPastEnd,
+      extraPastShift,
       otMinMins,
+      otGraceMins,
       isOtQualified: otMins > 0
     };
   }
@@ -1915,6 +1941,8 @@
   global.normalizeTimeHHMM = normalizeTimeHHMM;
   global.parseTimeMinsSafe = parseTimeMinsSafe;
   global.formatDurationMins = formatDurationMins;
+  global.toProperCase = toProperCase;
+  global.normalizeDeptName = normalizeDeptName;
   global.computeDutyAndOt = computeDutyAndOt;
   global.getLateEarlyBadgeInfo = getLateEarlyBadgeInfo;
   global.formatMobileIN = formatMobileIN;

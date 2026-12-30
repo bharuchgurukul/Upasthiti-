@@ -574,6 +574,9 @@ input[type="radio"] {
 .emp-summary-desktop td {
   white-space: nowrap;
 }
+.staff-name-cap {
+  text-transform: capitalize;
+}
 .tbl-slide-btn {
   padding: 2px 9px;
   min-height: 26px;

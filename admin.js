@@ -135,6 +135,26 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  function properName(str) {
+    if (typeof global.toProperCase === "function") return global.toProperCase(str);
+    return String(str ?? "").trim().toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase());
+  }
+
+  function normDept(dept) {
+    if (typeof global.normalizeDeptName === "function") return global.normalizeDeptName(dept);
+    const raw = String(dept ?? "").trim();
+    if (!raw) return "Staff";
+    if (/^(admin|adm|administrator|administration)$/i.test(raw)) return "Administration";
+    return properName(raw);
+  }
+
+  function normEmpCodeKey(rawCode) {
+    const c = String(rawCode || "").toUpperCase().trim();
+    if (!c) return "";
+    if (/^\d+$/.test(c)) return `EMP${c}`;
+    return c;
+  }
+
   function renderTimingBadge(timeStr, typeStr, inTimeStrOpt) {
     if (typeof global.getLateEarlyBadgeInfo !== "function") return "";
     const info = global.getLateEarlyBadgeInfo(timeStr, typeStr, inTimeStrOpt);
@@ -210,7 +230,7 @@
 
   function getDepartments() {
     return Array.from(
-      new Set((cloud().employees || []).map(e => String(e.Department || "").trim()).filter(Boolean))
+      new Set((cloud().employees || []).map(e => normDept(e.Department || "")).filter(Boolean))
     ).sort();
   }
 
@@ -797,7 +817,7 @@
     const attByDateEmp = new Map();
     (cloud().attendance || []).forEach(r => {
       const d = normDate(r.Date);
-      const c = String(r.Emp_Code || "").toUpperCase();
+      const c = normEmpCodeKey(r.Emp_Code);
       if (!d || !c) return;
       const key = `${d}|${c}`;
       if (!attByDateEmp.has(key)) attByDateEmp.set(key, []);
@@ -806,10 +826,10 @@
 
     const leaveByDateEmp = new Map();
     (cloud().leaves || []).forEach(l => {
-      if (String(l.Status || "").toUpperCase() !== "APPROVED") return;
+      if (String(l.Status || "").trim().toUpperCase() !== "APPROVED") return;
       const f = normDate(l.From_Date || l.From);
       const t = normDate(l.To_Date || l.To || f);
-      const c = String(l.Emp_Code || "").toUpperCase();
+      const c = normEmpCodeKey(l.Emp_Code);
       if (!f || !c) return;
       const cur = new Date(f + "T00:00:00");
       const end = new Date((t || f) + "T00:00:00");
@@ -1040,9 +1060,9 @@
                               ? "pill-red"
                               : "pill-green";
                         return `
-                          <tr data-di-view="${esc(g.code)}" style="cursor:pointer;" title="Click to inspect all punch attempts for ${esc(g.name)}">
+                          <tr data-di-view="${esc(g.code)}" style="cursor:pointer;${g.status === "Absent" ? "background:#fef2f2;" : ""}" title="Click to inspect all punch attempts for ${esc(g.name)}">
                             <td><strong>${esc(g.code)}</strong></td>
-                            <td>${esc(g.name)}</td>
+                            <td class="staff-name-cap" style="${g.status === "Absent" ? "color:#991b1b;font-weight:700;" : ""}">${esc(g.name)}</td>
                             <td><span class="pill ${stClass}">${esc(g.status)}</span></td>
                             <td><strong>${esc(g.inTime || "—")}</strong></td>
                             <td><strong>${esc(g.outTime || "—")}</strong></td>
@@ -1195,7 +1215,7 @@
     const roleBadge = document.getElementById("sbRoleBadge");
     if (roleBadge) roleBadge.textContent = "ADMIN • SMARTGUARD";
     const topSub = document.getElementById("topbarSub");
-    if (topSub) topSub.textContent = "Enterprise Attendance Control • Shree Swaminarayan Gurukul International School, Bharuch";
+    if (topSub) topSub.textContent = "Enterprise Attendance Control • Shree Swaminarayan Gurukul International School - Bharuch";
 
     renderAdminAll();
     if (typeof global.showPage === "function") global.showPage("adm-dash");
@@ -2134,6 +2154,28 @@
       byEmp.set(info.code, { code: info.code, name: info.name, rawLogs: [], failedLogs: [] });
     }
 
+    // Build quick lookup for Holiday / Leave on selected date so absent rows show exact status
+    const idxForDay = buildDayIndex();
+    const isHolDay = idxForDay.holidayMap.has(dateStr);
+    const isWkndDay = isWeekendDate(dateStr);
+    const todayIso = todayStr();
+
+    // Include ALL Active employees who have NO punch on dateStr as clear red "Absent" (or Holiday/Weekend/Leave) when viewing ALL staff!
+    if (filterUpper === "ALL" && dateStr <= todayIso) {
+      (cloud().employees || []).forEach(e => {
+        if (String(e.Status || "Active").toLowerCase() !== "active") return;
+        const code = String(e.Emp_Code || "").toUpperCase().trim();
+        if (!code || byEmp.has(code)) return;
+        byEmp.set(code, {
+          code,
+          name: properName(e.Full_Name || code),
+          dept: normDept(e.Department || ""),
+          rawLogs: [],
+          failedLogs: []
+        });
+      });
+    }
+
     const rows = [];
     const groupMap = new Map();
     let lateCount = 0;
@@ -2141,6 +2183,8 @@
     let failedStaffCount = 0;
 
     byEmp.forEach(bucket => {
+      bucket.name = properName(bucket.name || bucket.code);
+      bucket.dept = normDept(bucket.dept || (bucket.rawLogs[0] && bucket.rawLogs[0].Department) || "");
       const ins = [];
       const outs = [];
       const others = [];
@@ -2177,8 +2221,9 @@
 
       const isLate = Boolean(firstValidIn && isPunchLate(firstValidIn.time));
       const isHalf = Boolean(firstValidIn && lastValidOut && workMins > 0 && workMins < halfDayHrs * 60);
+      const hasApprovedLeave = idxForDay.leaveByDateEmp && idxForDay.leaveByDateEmp.has(`${dateStr}|${bucket.code}`);
       const status = !firstValidIn && !lastValidOut
-        ? "Absent"
+        ? (isHolDay ? "Holiday" : hasApprovedLeave ? "On Leave" : isWkndDay ? "Weekend" : "Absent")
         : isHalf
           ? "Half Day"
           : isLate
@@ -3307,7 +3352,7 @@
                   </label>
                   <div style="width:100%;">
                     <img src="icons/gurukul-emblem.png" alt="Logo" style="width:36px;height:36px;object-fit:contain;margin:0 auto 4px;display:block;border-radius:8px;">
-                    <div style="font-size:0.6rem;font-weight:900;color:#b91c1c;letter-spacing:0.3px;line-height:1.25;">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL, BHARUCH</div>
+                    <div style="font-size:0.6rem;font-weight:900;color:#b91c1c;letter-spacing:0.3px;line-height:1.25;">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL - BHARUCH</div>
                     ${pUrl
                       ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" data-view-photo="${esc(pUrl)}" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid #0f172a;margin:7px auto 5px;display:block;cursor:pointer;" title="Click to enlarge photo">`
                       : `<div style="width:52px;height:52px;border-radius:50%;background:#e0f2fe;color:#0369a1;font-weight:900;font-size:1.25rem;display:flex;align-items:center;justify-content:center;border:2px solid #0f172a;margin:7px auto 5px;">${initial}</div>`}
@@ -3519,7 +3564,7 @@
       return `
         <div class="id-card">
           <img src="${esc(baseHref)}icons/gurukul-emblem.png" alt="Logo" class="emblem">
-          <div class="school">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL, BHARUCH</div>
+          <div class="school">SHREE SWAMINARAYAN GURUKUL<br>INTERNATIONAL SCHOOL - BHARUCH</div>
           ${pUrl
             ? `<img src="${esc(pUrl)}" alt="${esc(e.Full_Name || code)}" class="photo">`
             : `<div class="photo initial">${initial}</div>`}
@@ -4145,7 +4190,7 @@
     const title = document.getElementById("msgTitle")?.value.trim() || "School Notice";
     const body = document.getElementById("msgBody")?.value.trim() || "";
     if (!body) return alert("Please enter a Message Body first.");
-    const fullText = `${title}\n\nDear ${emp.Full_Name || emp.Emp_Code} (${emp.Emp_Code}),\n${body}\n\n— Shree Swaminarayan Gurukul International School, Bharuch`;
+    const fullText = `${title}\n\nDear ${emp.Full_Name || emp.Emp_Code} (${emp.Emp_Code}),\n${body}\n\n— Shree Swaminarayan Gurukul International School - Bharuch`;
     const url = channel === "sms"
       ? (typeof global.buildSmsUrl === "function" ? global.buildSmsUrl(emp.Mobile, fullText) : "")
       : (typeof global.buildWhatsAppUrl === "function" ? global.buildWhatsAppUrl(emp.Mobile, fullText) : "");
@@ -4262,7 +4307,15 @@
           <div class="row-2">
             <div><label>Shift Start / Late Cutoff (HH:MM)</label><input id="ftLateCutoff" type="time" value="${esc(shiftStartVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftStartVal)}</strong></small></div>
             <div><label>Shift End (HH:MM)</label><input id="ftShiftEnd" type="time" value="${esc(shiftEndVal)}"><small style="color:#64748b;font-size:0.71rem;">Saved value: <strong>${esc(shiftEndVal)}</strong></small></div>
-            <div><label>Min. Extra for OT (Minutes)</label><input id="ftOtMinMins" type="number" min="0" max="360" step="15" value="${esc(s.OT_MIN_EXTRA_MINS ?? 120)}"><small style="color:#64748b;font-size:0.71rem;">120 = 2h+ extra only counts as OT</small></div>
+            <div><label>Min. Extra for OT (Minutes)</label><input id="ftOtMinMins" type="number" min="0" max="360" step="15" value="${esc(s.OT_MIN_EXTRA_MINS ?? 120)}"><small style="color:#64748b;font-size:0.71rem;">120 = 2h+ extra total work hrs</small></div>
+            <div>
+              <label>OT Round-Off Grace (Minutes)</label>
+              <select id="ftOtGrace">
+                <option value="0" ${Number(s.OT_GRACE_MINS ?? 0) === 0 ? "selected" : ""}>0 min (Exact — Strict 2h+)</option>
+                <option value="5" ${Number(s.OT_GRACE_MINS ?? 0) === 5 ? "selected" : ""}>5 min (e.g. 1h 55m → 2h OT)</option>
+                <option value="10" ${Number(s.OT_GRACE_MINS ?? 0) === 10 ? "selected" : ""}>10 min (e.g. 1h 50m → 2h OT)</option>
+              </select>
+            </div>
             <div><label>Grace Period (Minutes)</label><input id="ftGrace" type="number" min="0" max="60" value="${esc(s.GRACE_MINS ?? 0)}"></div>
             <div><label>Half-Day Threshold (Hours)</label><input id="ftHalfDay" type="number" min="1" max="8" step="0.5" value="${esc(s.HALF_DAY_HOURS ?? 4)}"></div>
             <div>
@@ -4360,6 +4413,7 @@
         LATE_CUTOFF_TIME: nTime(document.getElementById("ftLateCutoff").value, "08:00"),
         SHIFT_END_TIME: nTime(document.getElementById("ftShiftEnd") ? document.getElementById("ftShiftEnd").value : "", "17:30"),
         OT_MIN_EXTRA_MINS: Math.max(0, Number(document.getElementById("ftOtMinMins") ? document.getElementById("ftOtMinMins").value : 120)),
+        OT_GRACE_MINS: Math.max(0, Number(document.getElementById("ftOtGrace") ? document.getElementById("ftOtGrace").value : 0)),
         GRACE_MINS: Math.max(0, Number(document.getElementById("ftGrace").value || 0)),
         HALF_DAY_HOURS: Math.max(1, Number(document.getElementById("ftHalfDay").value || 4)),
         WEEKEND_RULE: document.getElementById("ftWeekend").value
@@ -4792,20 +4846,22 @@
   // ------------------------------------------------------------------------
   function computePeriodSummary(prefix, deptFilter, queryFilter) {
     const q = String(queryFilter || "").trim().toLowerCase();
+    const normDeptFilter = deptFilter && deptFilter !== "ALL" ? normDept(deptFilter) : "ALL";
     const emps = (cloud().employees || []).filter(e => {
-      if (deptFilter !== "ALL" && String(e.Department || "") !== deptFilter) return false;
-      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""}`.toLowerCase().includes(q)) return false;
+      const dept = normDept(e.Department || "");
+      if (normDeptFilter !== "ALL" && dept !== normDeptFilter) return false;
+      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${dept}`.toLowerCase().includes(q)) return false;
       return true;
     });
     const logs = (cloud().attendance || []).filter(r => !prefix || normDate(r.Date).startsWith(prefix));
-    const leaves = (cloud().leaves || []).filter(
-      l => String(l.Status || "").toUpperCase() === "APPROVED" && (!prefix || normDate(l.From_Date || l.From).startsWith(prefix))
-    );
-    const halfDayHrs = Number(getSettings().HALF_DAY_HOURS || 4);
+    const approvedLeaves = (cloud().leaves || []).filter(l => String(l.Status || "").trim().toUpperCase() === "APPROVED");
+    const s = getSettings();
+    const halfDayHrs = Number(s.HALF_DAY_HOURS || 4);
+    const otMinMins = Math.max(0, Number(s.OT_MIN_EXTRA_MINS !== undefined && s.OT_MIN_EXTRA_MINS !== "" ? s.OT_MIN_EXTRA_MINS : 120));
 
     return emps.map(e => {
-      const code = String(e.Emp_Code || "").toUpperCase();
-      const empLogs = logs.filter(r => String(r.Emp_Code || "").toUpperCase() === code);
+      const code = String(e.Emp_Code || "").toUpperCase().trim();
+      const empLogs = logs.filter(r => normEmpCodeKey(r.Emp_Code) === code);
       const dayMap = new Map();
       empLogs.forEach(r => {
         const d = normDate(r.Date);
@@ -4815,37 +4871,77 @@
       });
 
       let presentDays = 0;
+      let fullDays = 0;
       let lateDays = 0;
       let halfDays = 0;
       let totalWorkMins = 0;
+      let totalStayMins = 0;
+      let calcOtMins = 0;
       dayMap.forEach(dLogs => {
         presentDays++;
-        if (dLogs.some(isPunchLate)) lateDays++;
-        const wm = computeWorkMinutesForLogs(dLogs);
-        totalWorkMins += wm;
-        const hasOut = dLogs.some(r => String(r.Type || r.Action || "").toUpperCase().includes("OUT"));
-        if (hasOut && wm > 0 && wm < halfDayHrs * 60) halfDays++;
+        const ins = dLogs.filter(r => String(r.Type || r.Action || "").trim().toUpperCase() === "IN")
+          .sort((a, b) => (parseMinutesFromTimeStr(a.Time) ?? 9999) - (parseMinutesFromTimeStr(b.Time) ?? 9999));
+        const outs = dLogs.filter(r => String(r.Type || r.Action || "").trim().toUpperCase() === "OUT")
+          .sort((a, b) => (parseMinutesFromTimeStr(a.Time) ?? 9999) - (parseMinutesFromTimeStr(b.Time) ?? 9999));
+        if (ins.length && isPunchLate(ins[0])) lateDays++;
+
+        let dm = 0;
+        let om = 0;
+        let sm = 0;
+        if (ins.length && outs.length && typeof global.computeDutyAndOt === "function") {
+          const calc = global.computeDutyAndOt(ins[0].Time, outs[outs.length - 1].Time, s);
+          dm = calc.dutyMins;
+          om = calc.otMins;
+          sm = calc.totalStayMins;
+        } else {
+          dm = computeWorkMinutesForLogs(dLogs);
+          sm = dm;
+        }
+        totalWorkMins += dm;
+        totalStayMins += sm;
+        calcOtMins += om;
+        const hasOut = outs.length > 0;
+        if (hasOut && dm > 0 && dm < halfDayHrs * 60) halfDays++;
+        else fullDays++;
       });
 
       const approvedOtHrs = empLogs
-        .filter(r => String(r.OT_Status || "").toUpperCase() === "APPROVED")
+        .filter(r => String(r.OT_Status || "").trim().toUpperCase() === "APPROVED" && (parseFloat(r.OT_Hours || 0) * 60) >= otMinMins)
         .reduce((acc, r) => acc + (parseFloat(r.OT_Hours || 0) || 0), 0);
 
-      const leaveDays = leaves
-        .filter(l => String(l.Emp_Code || "").toUpperCase() === code)
-        .reduce((acc, l) => acc + calcLeaveDays(l.From_Date || l.From, l.To_Date || l.To), 0);
+      // Count multi-day leaves accurately ONLY for days inside the selected month/year prefix!
+      let leaveDays = 0;
+      approvedLeaves
+        .filter(l => normEmpCodeKey(l.Emp_Code) === code)
+        .forEach(l => {
+          const f = normDate(l.From_Date || l.From);
+          const t = normDate(l.To_Date || l.To || f);
+          if (!f || !t) return;
+          const p1 = f.split("-").map(Number);
+          const p2 = t.split("-").map(Number);
+          const cur = new Date(p1[0], p1[1] - 1, p1[2]);
+          const end = new Date(p2[0], p2[1] - 1, p2[2]);
+          while (cur <= end) {
+            const ds = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, "0")}-${String(cur.getDate()).padStart(2, "0")}`;
+            if (!prefix || ds.startsWith(prefix)) leaveDays++;
+            cur.setDate(cur.getDate() + 1);
+          }
+        });
 
+      const payableDays = Number((fullDays + halfDays * 0.5 + leaveDays).toFixed(1));
       return {
-        Emp_Code: e.Emp_Code || "",
-        Full_Name: e.Full_Name || "-",
-        Department: e.Department || "-",
+        Emp_Code: code,
+        Full_Name: properName(e.Full_Name || code),
+        Department: normDept(e.Department || "-"),
         Present_Days: presentDays,
+        Full_Days: fullDays,
         Late_Days: lateDays,
         Half_Days: halfDays,
         Total_Work_Hours: Number((totalWorkMins / 60).toFixed(1)),
+        Total_Stay_Hours: Number((totalStayMins / 60).toFixed(1)),
         Approved_Leave_Days: leaveDays,
-        Approved_OT_Hours: Number(approvedOtHrs.toFixed(2)),
-        Payable_Days: Number((presentDays - halfDays * 0.5 + leaveDays).toFixed(1))
+        Approved_OT_Hours: Number((approvedOtHrs > 0 ? approvedOtHrs : calcOtMins / 60).toFixed(2)),
+        Payable_Days: payableDays
       };
     });
   }
@@ -4889,26 +4985,30 @@
             <span>📊 Attendance & Payroll Matrix (${esc(periodLabel)})</span>
             <button class="btn btn-green btn-sm" id="repQuickCsv">⬇️ Export Matrix CSV</button>
           </div>
+          <p style="font-size:0.74rem;color:#475569;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:7px 10px;margin:0 0 10px;">
+            <strong>Payable Days Formula:</strong> <code>Full Days + (Half-Days × 0.5) + Approved Leaves</code> &nbsp;•&nbsp; Total Present = Full Days + Half-Days &nbsp;•&nbsp; <strong>OT (2h+)</strong> = total worked hours beyond shift duration (kept separate from Work Hrs).
+          </p>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Code</th><th>Name</th><th>Dept</th><th>Present</th><th>Late</th><th>Half-Day</th><th>Work Hrs</th><th>Leaves</th><th>OT Hrs</th><th>Payable Days</th></tr></thead>
+              <thead><tr><th>Code</th><th>Name</th><th>Dept</th><th>Full</th><th>Half-Day</th><th>Total Present</th><th>Late</th><th>Work Hrs</th><th>Leaves</th><th>OT (2h+)</th><th>Payable Days</th></tr></thead>
               <tbody>
                 ${
                   summary.length === 0
-                    ? `<tr><td colspan="10" style="text-align:center;color:#64748b;">No matching records.</td></tr>`
+                    ? `<tr><td colspan="11" style="text-align:center;color:#64748b;">No matching records.</td></tr>`
                     : summary
                         .map(
                           s => `
                             <tr>
-                              <td><strong>${esc(s.Emp_Code)}</strong></td>
-                              <td>${esc(s.Full_Name)}</td>
-                              <td>${esc(s.Department)}</td>
-                              <td><span class="pill pill-green">${s.Present_Days}</span></td>
+                              <td style="white-space:nowrap;"><strong>${esc(s.Emp_Code)}</strong></td>
+                              <td class="staff-name-cap" style="white-space:nowrap;">${esc(s.Full_Name)}</td>
+                              <td style="white-space:nowrap;">${esc(s.Department)}</td>
+                              <td><span class="pill pill-green">${s.Full_Days}</span></td>
+                              <td><span class="pill ${s.Half_Days > 0 ? "pill-amber" : "pill-blue"}">${s.Half_Days}</span></td>
+                              <td><strong>${s.Present_Days}</strong></td>
                               <td><span class="pill ${s.Late_Days > 0 ? "pill-amber" : "pill-blue"}">${s.Late_Days}</span></td>
-                              <td>${s.Half_Days}</td>
-                              <td>${s.Total_Work_Hours}h</td>
+                              <td style="white-space:nowrap;"><strong>${s.Total_Work_Hours}h</strong></td>
                               <td>${s.Approved_Leave_Days}</td>
-                              <td>${s.Approved_OT_Hours}</td>
+                              <td style="white-space:nowrap;">${s.Approved_OT_Hours > 0 ? `<span class="pill pill-purple">+${s.Approved_OT_Hours}h</span>` : "—"}</td>
                               <td><strong>${s.Payable_Days}</strong></td>
                             </tr>
                           `
@@ -4921,7 +5021,14 @@
         </div>
       `;
     } else if (layer === "annual") {
-      const emps = (cloud().employees || []).filter(e => ADMIN_STATE.reportDept === "ALL" || String(e.Department || "") === ADMIN_STATE.reportDept);
+      const rq = (ADMIN_STATE.reportQuery || "").trim().toLowerCase();
+      const normRepDept = ADMIN_STATE.reportDept !== "ALL" ? normDept(ADMIN_STATE.reportDept) : "ALL";
+      const emps = (cloud().employees || []).filter(e => {
+        const d = normDept(e.Department || "");
+        if (normRepDept !== "ALL" && d !== normRepDept) return false;
+        if (rq && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${d}`.toLowerCase().includes(rq)) return false;
+        return true;
+      });
       const yLogs = (cloud().attendance || []).filter(r => normDate(r.Date).startsWith(String(ADMIN_STATE.reportYear)));
       contentHtml = `
         ${filterBar}
@@ -4936,15 +5043,15 @@
                     ? `<tr><td colspan="15" style="text-align:center;color:#64748b;">No employees found.</td></tr>`
                     : emps
                         .map(e => {
-                          const code = String(e.Emp_Code || "").toUpperCase();
+                          const code = String(e.Emp_Code || "").toUpperCase().trim();
                           let yearTotal = 0;
                           const cols = SHORT_MONTHS.map((_, i) => {
                             const pfx = ymStr(ADMIN_STATE.reportYear, i + 1);
-                            const days = new Set(yLogs.filter(r => String(r.Emp_Code || "").toUpperCase() === code && normDate(r.Date).startsWith(pfx)).map(r => normDate(r.Date))).size;
+                            const days = new Set(yLogs.filter(r => normEmpCodeKey(r.Emp_Code) === code && normDate(r.Date).startsWith(pfx)).map(r => normDate(r.Date))).size;
                             yearTotal += days;
                             return `<td>${days || "-"}</td>`;
                           }).join("");
-                          return `<tr><td><strong>${esc(e.Emp_Code)}</strong></td><td>${esc(e.Full_Name || "-")}</td>${cols}<td><strong>${yearTotal}</strong></td></tr>`;
+                          return `<tr><td style="white-space:nowrap;"><strong>${esc(code)}</strong></td><td class="staff-name-cap" style="white-space:nowrap;">${esc(properName(e.Full_Name || "-"))}</td>${cols}<td><strong>${yearTotal}</strong></td></tr>`;
                         })
                         .join("")
                 }
@@ -5055,10 +5162,14 @@
       if (c) salMap.set(c, r);
     });
 
+    const normRepDeptSal = ADMIN_STATE.reportDept !== "ALL" ? normDept(ADMIN_STATE.reportDept) : "ALL";
+    const sCfg = getSettings();
+    const otMinMinsSal = Math.max(0, Number(sCfg.OT_MIN_EXTRA_MINS !== undefined && sCfg.OT_MIN_EXTRA_MINS !== "" ? sCfg.OT_MIN_EXTRA_MINS : 120));
     const emps = (cloud().employees || []).filter(e => {
-      if (ADMIN_STATE.reportDept !== "ALL" && String(e.Department || "") !== ADMIN_STATE.reportDept) return false;
+      const dept = normDept(e.Department || "");
+      if (normRepDeptSal !== "ALL" && dept !== normRepDeptSal) return false;
       const q = (ADMIN_STATE.reportQuery || "").trim().toLowerCase();
-      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${e.Department || ""}`.toLowerCase().includes(q)) return false;
+      if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${dept}`.toLowerCase().includes(q)) return false;
       return true;
     });
 
@@ -5091,7 +5202,8 @@
         }
         workMins += st.workMins || 0;
         (st.logs || []).forEach(r => {
-          if (String(r.OT_Status || "").toUpperCase() === "APPROVED") otHrs += Number(r.OT_Hours || 0);
+          const val = Number(r.OT_Hours || 0);
+          if (String(r.OT_Status || "").trim().toUpperCase() === "APPROVED" && val * 60 >= otMinMinsSal) otHrs += val;
         });
       }
 
@@ -5103,7 +5215,7 @@
       const netSalary = Math.max(0, Math.round(perDay * payableDays + otAmount - advanceDed));
 
       return {
-        code, name: e.Full_Name || code, dept: e.Department || "Staff",
+        code, name: properName(e.Full_Name || code), dept: normDept(e.Department || "Staff"),
         monthlySalary, basisDays, perDay,
         presentFull, lateCount, halfDays, paidLeaves, holidays, weekends, absentDays,
         payableDays: Number(payableDays.toFixed(1)),

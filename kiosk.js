@@ -185,7 +185,7 @@
     if (mainWrap) mainWrap.style.marginLeft = "0";
 
     const topSub = document.getElementById("topbarSub");
-    if (topSub) topSub.textContent = "Shared Attendance Terminal • Shree Swaminarayan Gurukul International School, Bharuch";
+    if (topSub) topSub.textContent = "Shared Attendance Terminal • Shree Swaminarayan Gurukul International School - Bharuch";
 
     KIOSK_STATE.activeTab = "punch";
     renderKioskPage();
@@ -665,7 +665,7 @@
     const qrRadius = getKioskRadiusMeters();
     return `
       <div class="card kiosk-card-compact" style="text-align:center;box-shadow:var(--shadow-lg);">
-        <h2 class="kiosk-school-title" style="color:var(--navy);font-size:1.12rem;font-weight:900;margin:0 0 2px;">Shree Swaminarayan Gurukul International School, Bharuch</h2>
+        <h2 class="kiosk-school-title" style="color:var(--navy);font-size:1.12rem;font-weight:900;margin:0 0 2px;">Shree Swaminarayan Gurukul International School - Bharuch</h2>
         <p class="kiosk-subtitle" style="font-size:0.75rem;color:var(--text-muted);margin:0 0 6px;">Dual-Verified Selfie & PIN Attendance • ${qrRadius}m GPS</p>
 
         <div id="kioskLiveClock" class="kiosk-clock kiosk-clock-compact">--:--:--</div>

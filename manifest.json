@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "UPASTHITI | Shree Swaminarayan Gurukul International School, Bharuch",
+  "name": "UPASTHITI | Shree Swaminarayan Gurukul International School - Bharuch",
   "short_name": "UPASTHITI",
-  "description": "UPASTHITI — SmartGuard Multi-Layer Secure Attendance, 40m Geo-Fence, QR + Face Punch, Leave, Kiosk & Payroll PWA for Shree Swaminarayan Gurukul International School, Bharuch.",
+  "description": "UPASTHITI — SmartGuard Multi-Layer Secure Attendance, 40m Geo-Fence, QR + Face Punch, Leave, Kiosk & Payroll PWA for Shree Swaminarayan Gurukul International School - Bharuch.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
