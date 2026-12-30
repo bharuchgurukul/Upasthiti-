@@ -408,8 +408,8 @@
     if (firstIn) gpsParts.push(`IN: ${gFmt(firstIn)}`);
     if (lastOut) gpsParts.push(`OUT: ${gFmt(lastOut)}`);
     const photoBtns = [];
-    if (firstIn && safeUrl(firstIn.Photo_URL)) photoBtns.push(`<button class="btn btn-outline btn-sm" data-emp-photo="${esc(safeUrl(firstIn.Photo_URL))}">IN</button>`);
-    if (lastOut && safeUrl(lastOut.Photo_URL)) photoBtns.push(`<button class="btn btn-outline btn-sm" data-emp-photo="${esc(safeUrl(lastOut.Photo_URL))}">OUT</button>`);
+    if (firstIn && safeUrl(firstIn.Photo_URL)) photoBtns.push(`<button class="btn btn-outline btn-sm" data-emp-photo="${esc(safeUrl(firstIn.Photo_URL))}">👁️ View IN</button>`);
+    if (lastOut && safeUrl(lastOut.Photo_URL)) photoBtns.push(`<button class="btn btn-outline btn-sm" data-emp-photo="${esc(safeUrl(lastOut.Photo_URL))}">👁️ View OUT</button>`);
     const syncTag = dayLogs.some(r => r._syncState === "syncing")
       ? `<span class="pill pill-blue" style="font-size:.64rem;">⏳ Syncing</span>`
       : dayLogs.some(r => r._syncState === "offline")
@@ -831,18 +831,23 @@
                   const row = buildOneRowSummary(myTodayLogs);
                   return `
                     <div class="emp-summary-desktop">
-                      <div class="table-wrap">
-                        <table style="min-width:100%;">
+                      <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;margin-bottom:6px;">
+                        <span style="font-size:0.7rem;color:#64748b;font-weight:700;">Slide row:</span>
+                        <button type="button" class="tbl-slide-btn" onclick="document.getElementById('empTodayTblWrap')?.scrollBy({left:-220,behavior:'smooth'})">◀</button>
+                        <button type="button" class="tbl-slide-btn" onclick="document.getElementById('empTodayTblWrap')?.scrollBy({left:220,behavior:'smooth'})">▶</button>
+                      </div>
+                      <div class="table-wrap" id="empTodayTblWrap">
+                        <table>
                           <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
                           <tbody>
                             <tr>
-                              <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
-                              <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
-                              <td>${row.timingHtml} ${row.syncTag}</td>
-                              <td><strong>${esc(row.dutyText)}</strong></td>
-                              <td>${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
-                              <td style="font-size:.74rem;">${esc(row.gpsText)}</td>
-                              <td>${row.photosHtml}</td>
+                              <td style="white-space:nowrap;"><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
+                              <td style="white-space:nowrap;"><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
+                              <td style="white-space:nowrap;">${row.timingHtml} ${row.syncTag}</td>
+                              <td style="white-space:nowrap;"><strong>${esc(row.dutyText)}</strong></td>
+                              <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
+                              <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
+                              <td style="white-space:nowrap;">${row.photosHtml}</td>
                             </tr>
                           </tbody>
                         </table>
@@ -1406,18 +1411,23 @@
               ? `<p style="font-size:.82rem;color:#64748b;margin:0;">No punches recorded on ${esc(ds)}.</p>`
               : `
                 <div class="emp-summary-desktop">
-                  <div class="table-wrap">
-                    <table style="min-width:100%;">
+                  <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;margin-bottom:6px;">
+                    <span style="font-size:0.7rem;color:#64748b;font-weight:700;">Slide row:</span>
+                    <button type="button" class="tbl-slide-btn" onclick="document.getElementById('empCalTblWrap')?.scrollBy({left:-220,behavior:'smooth'})">◀</button>
+                    <button type="button" class="tbl-slide-btn" onclick="document.getElementById('empCalTblWrap')?.scrollBy({left:220,behavior:'smooth'})">▶</button>
+                  </div>
+                  <div class="table-wrap" id="empCalTblWrap">
+                    <table>
                       <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
                       <tbody>
                         <tr>
-                          <td><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
-                          <td><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
-                          <td>${row.timingHtml}</td>
-                          <td><strong>${esc(row.dutyText)}</strong></td>
-                          <td>${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
-                          <td style="font-size:.74rem;">${esc(row.gpsText)}</td>
-                          <td>${row.photosHtml}</td>
+                          <td style="white-space:nowrap;"><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
+                          <td style="white-space:nowrap;"><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
+                          <td style="white-space:nowrap;">${row.timingHtml}</td>
+                          <td style="white-space:nowrap;"><strong>${esc(row.dutyText)}</strong></td>
+                          <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
+                          <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
+                          <td style="white-space:nowrap;">${row.photosHtml}</td>
                         </tr>
                       </tbody>
                     </table>

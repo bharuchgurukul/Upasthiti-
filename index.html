@@ -297,44 +297,26 @@
   <div id="security-lock">
     <div class="lock-card">
       <img src="icons/gurukul-logo.jpg" alt="Shree Swaminarayan Gurukul International School, Bharuch" class="sg-logo-banner" />
-      <div class="upasthiti-brand-title">UPASTHITI</div>
-      <div class="sg-badge"><span class="ai-dot"></span> SmartGuard Multi-Layer Security</div>
-      <p class="lock-sub" style="color:#334155;font-weight:700;font-size:0.84rem;margin-bottom:8px;">Smart Staff Attendance, QR Terminal &amp; Payroll Suite</p>
+      <div class="upasthiti-brand-title" style="margin-bottom:4px;">UPASTHITI</div>
 
-      <div class="sg-feature-strip">
-        <span class="sg-feature-pill">📍 40m GPS</span>
-        <span class="sg-feature-pill">📸 Selfie Match</span>
-        <span class="sg-feature-pill">📷 QR Rapid</span>
-        <span class="sg-feature-pill">💰 Payroll</span>
-      </div>
-
-      <div style="font-size:0.78rem;color:#b91c1c;font-weight:800;margin-bottom:12px;" id="lockLiveClock">--:--:--</div>
+      <div style="font-size:0.95rem;color:#b91c1c;font-weight:900;margin-bottom:18px;font-variant-numeric:tabular-nums;" id="lockLiveClock">--:--:--</div>
 
       <input id="loginId" type="text" placeholder="Employee Code or ADMIN" autocomplete="username" style="text-transform:uppercase;letter-spacing:1px;text-align:center;" onkeydown="if(event.key==='Enter') handlePortalLogin()" />
 
       <div class="pin-field-wrap">
-        <input id="loginPin" type="password" inputmode="numeric" maxlength="6" placeholder="Security PIN (4–6 digits)" autocomplete="current-password" style="letter-spacing:3px;padding-right:40px;text-align:center;" onkeydown="if(event.key==='Enter') handlePortalLogin()" />
+        <input id="loginPin" type="password" inputmode="numeric" maxlength="6" placeholder="Security PIN (4–6 digits)" autocomplete="current-password" style="letter-spacing:3px;padding-right:42px;text-align:center;" onkeydown="if(event.key==='Enter') handlePortalLogin()" />
         <button type="button" class="pin-eye-btn" id="loginEyeBtn" onclick="toggleLoginPinVisibility()" aria-label="Show or hide PIN">👁️</button>
       </div>
 
       <div id="loginError" style="min-height:20px;font-size:0.78rem;color:#dc2626;font-weight:700;margin-bottom:8px;"></div>
 
-      <button class="btn btn-primary btn-block" onclick="handlePortalLogin()" style="margin-bottom:10px;padding:13px;font-size:0.95rem;">
+      <button class="btn btn-primary btn-block" onclick="handlePortalLogin()" style="padding:13px;font-size:0.95rem;">
         🔐 Sign In to Portal
       </button>
 
-      <button class="btn btn-dark btn-block" onclick="enterSharedKiosk()" style="margin-bottom:12px;padding:11px;">
-        📷 Open QR &amp; Shared Kiosk
-      </button>
-
-      <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-outline btn-sm" onclick="cycleAppTheme()">🎨 Switch Theme</button>
+      <div style="display:flex;justify-content:center;margin-top:10px;">
         <button type="button" class="btn btn-outline btn-sm" id="pwaInstallLockBtn" style="display:none;" onclick="triggerPwaInstall()">📲 Install App</button>
       </div>
-
-      <p style="font-size:0.68rem;color:#64748b;margin-top:14px;margin-bottom:0;">
-        Protected by SmartGuard: PIN Lock • 40m Geo-Fence • Live Selfie • Audit Log
-      </p>
     </div>
   </div>
 
@@ -822,6 +804,15 @@
     }
 
     async function enterSharedKiosk() {
+      // Strictly restricted to authenticated Admin sessions (reception terminal mode)
+      if (String(window.CURRENT_ROLE || "").toUpperCase() !== "ADMIN") {
+        if (typeof showToastMessage === "function") {
+          showToastMessage("🔒 Only Administration can open QR & Shared Kiosk Mode.", "warn");
+        } else {
+          alert("Only Administration can open QR & Shared Kiosk Mode.");
+        }
+        return;
+      }
       // Cache-first INSTANT Kiosk launch (zero blocking spinner when cached!)
       const hadCache = typeof loadCachedData === "function" ? loadCachedData() : false;
       if (!hadCache || !(window.CLOUD && Array.isArray(window.CLOUD.employees) && window.CLOUD.employees.length > 0)) {

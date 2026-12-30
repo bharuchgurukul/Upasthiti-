@@ -1178,6 +1178,7 @@
         <button class="sb-item" data-page="adm-holidays" onclick="showPage('adm-holidays', this)">🎉 Holiday & Year Calendar</button>
         <button class="sb-item" data-page="adm-reports" onclick="showPage('adm-reports', this)">📑 Payroll Matrix & Exports</button>
         <button class="sb-item" data-page="adm-settings" onclick="showPage('adm-settings', this)">🛡️ Geo-Fence & Audit Trail</button>
+        <button class="sb-item" style="margin-top:8px;background:rgba(6,182,212,0.16);border:1px solid rgba(103,232,249,0.45);color:#e0f2fe;" onclick="enterSharedKiosk()">📷 Reception QR & Shared Kiosk</button>
       `;
     }
 
@@ -1296,6 +1297,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-outline btn-sm" data-dash-action="toggle-auto">${ADMIN_STATE.autoRefreshEnabled ? "⏸️ Auto-Sync: ON" : "📡 Auto-Sync: OFF"}</button>
           <button class="btn btn-dark btn-sm" data-dash-action="sync">🔄 Sync Live</button>
+          <button class="btn btn-outline btn-sm" onclick="enterSharedKiosk()" title="Open Reception QR & Shared Kiosk">📷 QR Kiosk</button>
           <button class="btn btn-danger btn-sm" data-dash-action="lock">🔒 Lock Screen</button>
         </div>
       </div>
