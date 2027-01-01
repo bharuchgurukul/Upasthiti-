@@ -4844,10 +4844,16 @@
   // ------------------------------------------------------------------------
   // 8. MODULE 7: ENTERPRISE REPORTS, ANNUAL MATRIX & EXPORTS (4 LAYERS)
   // ------------------------------------------------------------------------
+  function isEmpActiveForPayroll(e) {
+    return String((e && e.Status) || "Active").trim().toLowerCase() === "active";
+  }
+
   function computePeriodSummary(prefix, deptFilter, queryFilter) {
     const q = String(queryFilter || "").trim().toLowerCase();
     const normDeptFilter = deptFilter && deptFilter !== "ALL" ? normDept(deptFilter) : "ALL";
+    const includeInactive = Boolean(ADMIN_STATE.reportIncludeInactive);
     const emps = (cloud().employees || []).filter(e => {
+      if (!includeInactive && !isEmpActiveForPayroll(e)) return false;
       const dept = normDept(e.Department || "");
       if (normDeptFilter !== "ALL" && dept !== normDeptFilter) return false;
       if (q && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${dept}`.toLowerCase().includes(q)) return false;
@@ -4971,6 +4977,9 @@
             ${depts.map(d => `<option value="${esc(d)}" ${ADMIN_STATE.reportDept === d ? "selected" : ""}>${esc(d)}</option>`).join("")}
           </select>
           <input id="repSearch" placeholder="🔍 Search Employee..." value="${esc(ADMIN_STATE.reportQuery)}">
+          <label style="display:flex;align-items:center;gap:5px;font-size:0.78rem;margin:0;cursor:pointer;white-space:nowrap;">
+            <input id="repIncInactive" type="checkbox" ${ADMIN_STATE.reportIncludeInactive ? "checked" : ""} style="width:auto;margin:0;"> Include Inactive
+          </label>
         </div>
       </div>
     `;
@@ -5023,7 +5032,9 @@
     } else if (layer === "annual") {
       const rq = (ADMIN_STATE.reportQuery || "").trim().toLowerCase();
       const normRepDept = ADMIN_STATE.reportDept !== "ALL" ? normDept(ADMIN_STATE.reportDept) : "ALL";
+      const includeInactive = Boolean(ADMIN_STATE.reportIncludeInactive);
       const emps = (cloud().employees || []).filter(e => {
+        if (!includeInactive && !isEmpActiveForPayroll(e)) return false;
         const d = normDept(e.Department || "");
         if (normRepDept !== "ALL" && d !== normRepDept) return false;
         if (rq && !`${e.Emp_Code || ""} ${e.Full_Name || ""} ${d}`.toLowerCase().includes(rq)) return false;
@@ -5137,6 +5148,13 @@
         restoreInputFocus("repSearch");
       });
     }
+    const rInc = document.getElementById("repIncInactive");
+    if (rInc) {
+      rInc.addEventListener("change", ev => {
+        ADMIN_STATE.reportIncludeInactive = Boolean(ev.target.checked);
+        renderAdmReports();
+      });
+    }
 
     const bindClick = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
     bindClick("repQuickCsv", exportMonthlySummaryCSV);
@@ -5165,7 +5183,9 @@
     const normRepDeptSal = ADMIN_STATE.reportDept !== "ALL" ? normDept(ADMIN_STATE.reportDept) : "ALL";
     const sCfg = getSettings();
     const otMinMinsSal = Math.max(0, Number(sCfg.OT_MIN_EXTRA_MINS !== undefined && sCfg.OT_MIN_EXTRA_MINS !== "" ? sCfg.OT_MIN_EXTRA_MINS : 120));
+    const includeInactiveSal = Boolean(ADMIN_STATE.reportIncludeInactive);
     const emps = (cloud().employees || []).filter(e => {
+      if (!includeInactiveSal && !isEmpActiveForPayroll(e)) return false;
       const dept = normDept(e.Department || "");
       if (normRepDeptSal !== "ALL" && dept !== normRepDeptSal) return false;
       const q = (ADMIN_STATE.reportQuery || "").trim().toLowerCase();
@@ -5354,9 +5374,17 @@
 
   function exportAttendanceCSV() {
     const prefix = ADMIN_STATE.reportMonth ? ymStr(ADMIN_STATE.reportYear, ADMIN_STATE.reportMonth) : String(ADMIN_STATE.reportYear);
+    const includeInactive = Boolean(ADMIN_STATE.reportIncludeInactive);
+    const activeSet = new Set(
+      (cloud().employees || [])
+        .filter(e => includeInactive || isEmpActiveForPayroll(e))
+        .map(e => normEmpCodeKey(e.Emp_Code))
+    );
+    const normDeptFilter = ADMIN_STATE.reportDept !== "ALL" ? normDept(ADMIN_STATE.reportDept) : "ALL";
     const logs = (cloud().attendance || []).filter(r => {
       if (prefix && !normDate(r.Date).startsWith(prefix)) return false;
-      if (ADMIN_STATE.reportDept !== "ALL" && String(r.Department || "") !== ADMIN_STATE.reportDept) return false;
+      if (!includeInactive && !activeSet.has(normEmpCodeKey(r.Emp_Code))) return false;
+      if (normDeptFilter !== "ALL" && normDept(r.Department || "") !== normDeptFilter) return false;
       return true;
     });
     const rows = [["Date", "Emp_Code", "Name", "Department", "Type", "Time", "Distance_m", "OT_Hours", "OT_Status"]];
@@ -5377,7 +5405,8 @@
   }
 
   function exportStaffCSV() {
-    const emps = cloud().employees || [];
+    const includeInactive = Boolean(ADMIN_STATE.reportIncludeInactive);
+    const emps = (cloud().employees || []).filter(e => includeInactive || isEmpActiveForPayroll(e));
     const rows = [["Emp_Code", "Full_Name", "Department", "Mobile", "Role", "Status", "PL", "CL", "SL"]];
     emps.forEach(e =>
       rows.push([e.Emp_Code || "", e.Full_Name || "", e.Department || "", e.Mobile || "", e.Role || "", e.Status || "", e.PL ?? 0, e.CL ?? 0, e.SL ?? 0])
