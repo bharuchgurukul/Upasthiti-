@@ -143,10 +143,22 @@
       el.style.color = isHigh ? "#991b1b" : "#92400e";
       el.innerHTML = `${isHigh ? "🚨 HIGH ALERT" : "⚠️ OUTSIDE CAMPUS"} — Exited at <strong>${esc(EMP_STATE.exitTimeStr)}</strong> • Away: <strong>${minsOut} min</strong> • Dist: <strong>${EMP_STATE.liveDist ?? EMP_STATE.maxExitDist}m</strong> / ${maxRadius}m`;
     } else if (EMP_STATE.liveDist !== null) {
-      el.style.background = "#dcfce7";
-      el.style.borderColor = "#22c55e";
-      el.style.color = "#166534";
-      el.innerHTML = `🛡️ Live Campus Guard: <strong>INSIDE</strong> (${EMP_STATE.liveDist}m / ${maxRadius}m allowed • Alert at ${alertMins} min outside)`;
+      if (EMP_STATE.liveDist > 5000) {
+        el.style.background = "#fef3c7";
+        el.style.borderColor = "#f59e0b";
+        el.style.color = "#92400e";
+        el.innerHTML = `💡 Location looks far (<strong>${EMP_STATE.liveDist}m</strong> / ${maxRadius}m) — Desktop IP/VPN detected; use mobile GPS`;
+      } else if (EMP_STATE.liveDist > maxRadius) {
+        el.style.background = "#fee2e2";
+        el.style.borderColor = "#dc2626";
+        el.style.color = "#991b1b";
+        el.innerHTML = `⚠️ Live Campus Guard: <strong>OUTSIDE</strong> (${EMP_STATE.liveDist}m / ${maxRadius}m allowed)`;
+      } else {
+        el.style.background = "#dcfce7";
+        el.style.borderColor = "#22c55e";
+        el.style.color = "#166534";
+        el.innerHTML = `🛡️ Live Campus Guard: <strong>INSIDE</strong> (${EMP_STATE.liveDist}m / ${maxRadius}m allowed • Alert at ${alertMins} min outside)`;
+      }
     } else {
       el.style.background = "#e0f2fe";
       el.style.borderColor = "#38bdf8";
@@ -391,15 +403,30 @@
       if (m1 !== null && m2 !== null && m2 > m1) dutyMins = m2 - m1;
     }
     const fmt = m => (m > 0 ? `${Math.floor(m / 60)}h ${m % 60}m` : "—");
+    const inTimingBadge = firstIn ? (renderLateEarlyBadge(firstIn.Time, "IN") || "—") : "—";
+    const outTimingBadge = lastOut ? (renderLateEarlyBadge(lastOut.Time, "OUT", firstIn ? firstIn.Time : "") || "—") : "—";
     const timingParts = [];
-    if (firstIn) {
-      const b1 = renderLateEarlyBadge(firstIn.Time, "IN");
-      if (b1) timingParts.push(b1);
-    }
-    if (lastOut) {
-      const b2 = renderLateEarlyBadge(lastOut.Time, "OUT", firstIn ? firstIn.Time : "");
-      if (b2) timingParts.push(b2);
-    }
+    if (inTimingBadge !== "—") timingParts.push(inTimingBadge);
+    if (outTimingBadge !== "—") timingParts.push(outTimingBadge);
+    const halfDayHrs = Number((getSettings() || {}).HALF_DAY_HOURS || 4);
+    const inMinsVal = firstIn ? parseMinutesFromTimeStr(firstIn.Time) : null;
+    const cutoffMinsVal = parseMinutesFromTimeStr((getSettings() || {}).LATE_CUTOFF_TIME || "08:00");
+    const graceMinsVal = Number((getSettings() || {}).GRACE_MINS || 0);
+    const isLateRow = Boolean(inMinsVal !== null && cutoffMinsVal !== null && inMinsVal > cutoffMinsVal + graceMinsVal);
+    const statusLabel = !firstIn && !lastOut
+      ? "Absent"
+      : !lastOut
+        ? "Pending"
+        : (dutyMins > 0 && dutyMins < halfDayHrs * 60)
+          ? "Half Day"
+          : isLateRow
+            ? "Late"
+            : "Present";
+    const statusClass = statusLabel === "Present"
+      ? "pill-green"
+      : statusLabel === "Late" || statusLabel === "Absent"
+        ? "pill-red"
+        : "pill-amber";
     const gFmt = r => {
       const d = r ? (r.GPS_Dist_m ?? r.Distance) : "";
       return d !== undefined && d !== "" ? `${d}m` : "OK";
@@ -419,6 +446,9 @@
           : "";
     return {
       firstIn, lastOut, dutyMins, otMins,
+      statusLabel, statusClass,
+      inTimingHtml: inTimingBadge,
+      outTimingHtml: outTimingBadge,
       dutyText: fmt(dutyMins),
       otText: otMins > 0 ? `+${fmt(otMins)}` : "—",
       timingHtml: timingParts.length ? timingParts.join(" ") : "—",
@@ -601,7 +631,9 @@
     const roleBadge = document.getElementById("sbRoleBadge");
     if (roleBadge) roleBadge.textContent = `STAFF: ${user.Emp_Code}`;
     const topSub = document.getElementById("topbarSub");
-    if (topSub) topSub.textContent = `${user.Full_Name} • ${user.Department || "Staff"}`;
+    const dispName = typeof global.toProperCase === "function" ? global.toProperCase(user.Full_Name || user.Emp_Code) : (user.Full_Name || user.Emp_Code);
+    const dispDept = typeof global.normalizeDeptName === "function" ? global.normalizeDeptName(user.Department || "Staff") : (user.Department || "Staff");
+    if (topSub) topSub.textContent = `${dispName} • ${dispDept}`;
 
     renderEmployeeAll();
     if (typeof global.showPage === "function") global.showPage("emp-punch");
@@ -685,21 +717,34 @@
     const workText = `${Math.floor(workMins / 60)}h ${workMins % 60}m`;
 
     const myMsgs = typeof global.getMyMessages === "function" ? global.getMyMessages(user.Emp_Code).slice(0, 4) : [];
-    const noticesHtml = myMsgs.length
+    const dismissKey = `UPASTHITI_DISMISSED_NOTICES_${String(user.Emp_Code || "").toUpperCase()}`;
+    let dismissedSet = new Set();
+    try {
+      const arr = JSON.parse(localStorage.getItem(dismissKey) || "[]");
+      if (Array.isArray(arr)) dismissedSet = new Set(arr);
+    } catch (_) {}
+    const msgIdOf = m => String(m.Msg_ID || `${m.Sent_At || ""}|${m.Title || ""}`);
+    const visibleMsgs = myMsgs.filter(m => !dismissedSet.has(msgIdOf(m)));
+    const noticesHtml = visibleMsgs.length
       ? `
         <div class="card" style="border-left:5px solid var(--saffron,#f59e0b);background:var(--bg-warm,#fffbeb);">
           <div class="card-header" style="margin-bottom:8px;padding-bottom:6px;">
-            <span>📢 Admin Notices & Directives (${myMsgs.length})</span>
+            <span>📢 Admin Notices & Directives (${visibleMsgs.length})</span>
+            ${visibleMsgs.length > 1 ? `<button type="button" class="btn btn-outline btn-sm" id="empDismissAllNoticesBtn" style="font-size:0.7rem;padding:3px 8px;">✓ Dismiss All</button>` : ""}
           </div>
-          ${myMsgs
+          ${visibleMsgs
             .map(m => {
               const prio = String(m.Priority || "INFO").toUpperCase();
               const pill = prio === "ALERT" ? "pill-red" : prio === "COMMAND" ? "pill-amber" : "pill-blue";
+              const mid = msgIdOf(m);
               return `
-                <div style="padding:8px 0;border-bottom:1px dashed var(--border-warm,#fde68a);font-size:0.82rem;">
-                  <span class="pill ${pill}" style="font-size:0.65rem;">${esc(prio)}</span>
-                  <strong style="color:var(--red,#dc2626);">${esc(m.Title || "Notice")}:</strong> ${esc(m.Message || "")}
-                  <div style="font-size:0.68rem;color:var(--text-muted);margin-top:2px;">${esc(m.Sent_At || "")}</div>
+                <div style="padding:8px 0;border-bottom:1px dashed var(--border-warm,#fde68a);font-size:0.82rem;display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <div style="min-width:0;flex:1;">
+                    <span class="pill ${pill}" style="font-size:0.65rem;">${esc(prio)}</span>
+                    <strong style="color:var(--red,#dc2626);">${esc(m.Title || "Notice")}:</strong> ${esc(m.Message || "")}
+                    <div style="font-size:0.68rem;color:var(--text-muted);margin-top:2px;">${esc(m.Sent_At || "")}</div>
+                  </div>
+                  <button type="button" class="btn btn-outline btn-sm" data-dismiss-notice="${esc(mid)}" style="font-size:0.68rem;padding:2px 7px;min-height:26px;flex-shrink:0;" title="Dismiss notice">✕</button>
                 </div>
               `;
             })
@@ -748,6 +793,19 @@
       : { dutyMins: workMins, otMins: 0 };
     const dutyWorkText = outCalc.dutyMins > 0 ? `${Math.floor(outCalc.dutyMins / 60)}h ${outCalc.dutyMins % 60}m` : workText;
     const extraText = outCalc.otMins > 0 ? ` • OT: +${Math.floor(outCalc.otMins / 60)}h ${outCalc.otMins % 60}m` : "";
+    const liveDutyText = (() => {
+      if (hasOut) return `Worked: ${dutyWorkText}${extraText}`;
+      if (hasIn && inLog) {
+        const im = parseMinutesFromTimeStr(inLog.Time);
+        const now = new Date();
+        const nm = now.getHours() * 60 + now.getMinutes();
+        if (im !== null && nm >= im) {
+          const el = nm - im;
+          return `Live: ${Math.floor(el / 60)}h ${el % 60}m`;
+        }
+      }
+      return `Worked: ${workText}`;
+    })();
     const absBlockBanner = (() => {
       const chk = typeof global.checkConsecutiveAbsenceBlock === "function"
         ? global.checkConsecutiveAbsenceBlock(user.Emp_Code, today)
@@ -778,8 +836,8 @@
           <div style="font-size:0.74rem;color:#475569;font-weight:700;margin-bottom:8px;">Shift Timing: <strong>${esc(shiftStart)}</strong> to <strong>${esc(shiftEnd)}</strong></div>
 
           <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-            <span class="pill ${hasOut ? "pill-blue" : hasIn ? "pill-green" : "pill-amber"}">${hasOut ? "🏁 Day Done" : hasIn ? "🟢 On Duty" : "⚪ Off Duty"} • ${esc(statusText)}</span>
-            <span class="pill pill-blue">⏱️ Worked: ${workText}${esc(extraText)}</span>
+            <span class="pill ${hasOut ? "pill-blue" : hasIn ? "pill-amber" : "pill-amber"}">${hasOut ? "🏁 Day Done" : hasIn ? "⏳ Pending OUT" : "⚪ Off Duty"} • ${esc(statusText)}</span>
+            <span class="pill pill-blue">⏱️ ${esc(liveDutyText)}</span>
           </div>
 
           <div style="margin:10px auto;">
@@ -838,12 +896,14 @@
                       </div>
                       <div class="table-wrap" id="empTodayTblWrap">
                         <table>
-                          <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
+                          <thead><tr><th>Status</th><th>IN Time</th><th>OUT Time</th><th>IN Timing</th><th>OUT Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
                           <tbody>
                             <tr>
+                              <td style="white-space:nowrap;"><span class="pill ${row.statusClass}">${esc(row.statusLabel)}</span></td>
                               <td style="white-space:nowrap;"><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
                               <td style="white-space:nowrap;"><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
-                              <td style="white-space:nowrap;">${row.timingHtml} ${row.syncTag}</td>
+                              <td style="white-space:nowrap;">${row.inTimingHtml} ${row.syncTag}</td>
+                              <td style="white-space:nowrap;">${row.outTimingHtml}</td>
                               <td style="white-space:nowrap;"><strong>${esc(row.dutyText)}</strong></td>
                               <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
                               <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
@@ -855,14 +915,15 @@
                     </div>
                     <div class="emp-summary-mobile">
                       <div class="emp-sum-grid">
+                        <div class="emp-sum-tile"><small>Status</small><span class="pill ${row.statusClass}">${esc(row.statusLabel)}</span></div>
+                        <div class="emp-sum-tile"><small>Work Hrs</small><strong>${esc(row.lastOut ? row.dutyText : liveDutyText.replace("Live: ", ""))}</strong></div>
                         <div class="emp-sum-tile"><small>IN Time</small><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></div>
                         <div class="emp-sum-tile"><small>OUT Time</small><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></div>
-                        <div class="emp-sum-tile"><small>Work Hrs</small><strong>${esc(row.dutyText)}</strong></div>
-                        <div class="emp-sum-tile"><small>OT (2h+)</small><strong>${row.otText !== "—" ? esc(row.otText) : "—"}</strong></div>
+                        <div class="emp-sum-tile"><small>IN Timing</small><div>${row.inTimingHtml} ${row.syncTag}</div></div>
+                        <div class="emp-sum-tile"><small>OUT Timing</small><div>${row.outTimingHtml}</div></div>
                       </div>
                       <div class="emp-sum-meta">
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>Timing:</strong> ${row.timingHtml} ${row.syncTag}</div>
-                        <div><strong>GPS:</strong> ${esc(row.gpsText)}</div>
+                        <div><strong>OT (2h+):</strong> ${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"} &nbsp;•&nbsp; <strong>GPS:</strong> ${esc(row.gpsText)}</div>
                         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><strong>Photos:</strong> ${row.photosHtml}</div>
                       </div>
                     </div>
@@ -878,6 +939,19 @@
     if (guide) guide.style.display = EMP_STATE.cameraActive ? "block" : "none";
 
     box.onclick = async ev => {
+      const disBtn = ev.target.closest("[data-dismiss-notice]");
+      if (disBtn) {
+        dismissedSet.add(disBtn.getAttribute("data-dismiss-notice"));
+        try { localStorage.setItem(dismissKey, JSON.stringify(Array.from(dismissedSet).slice(-100))); } catch (_) {}
+        renderEmpPunchPage();
+        return;
+      }
+      if (ev.target.closest("#empDismissAllNoticesBtn")) {
+        visibleMsgs.forEach(m => dismissedSet.add(msgIdOf(m)));
+        try { localStorage.setItem(dismissKey, JSON.stringify(Array.from(dismissedSet).slice(-100))); } catch (_) {}
+        renderEmpPunchPage();
+        return;
+      }
       const punchBtn = ev.target.closest("[data-emp-punch]");
       if (punchBtn) {
         await submitEmpPunch(punchBtn.getAttribute("data-emp-punch"));
@@ -1007,6 +1081,13 @@
       video.style.display = "block";
       if (guide) guide.style.display = "block";
       if (ph) ph.style.display = "none";
+      // Safe speedup: pre-warm AI face model & cached profile photo as soon as camera turns ON
+      if (typeof global.preloadFaceApiModels === "function") {
+        try { global.preloadFaceApiModels(); } catch (_) {}
+      }
+      if (global.CURRENT_USER && global.CURRENT_USER.Photo_URL && typeof global.fetchRemoteStaffPhotoToVault === "function") {
+        try { global.fetchRemoteStaffPhotoToVault(global.CURRENT_USER.Photo_URL, global.CURRENT_USER.Emp_Code); } catch (_) {}
+      }
     } catch (e) {
       EMP_STATE.cameraActive = false;
       alert("Could not start camera. Please allow Camera Permission in your browser settings.");
@@ -1282,11 +1363,17 @@
   // ------------------------------------------------------------------------
   // 3. PAGE 2: FULL-YEAR & MONTHLY CALENDAR + OT + PERSONAL CSV EXPORT
   // ------------------------------------------------------------------------
+  function normEmpCodeSafe(val) {
+    const c = String(val || "").toUpperCase().trim();
+    if (!c) return "";
+    return /^\d+$/.test(c) ? `EMP${c}` : c;
+  }
+
   function buildEmpDayStatusMap(empCode) {
-    const code = String(empCode || "").toUpperCase();
+    const code = normEmpCodeSafe(empCode);
     const attMap = new Map();
     (cloud().attendance || []).forEach(r => {
-      if (String(r.Emp_Code || "").toUpperCase() !== code) return;
+      if (normEmpCodeSafe(r.Emp_Code) !== code) return;
       const d = normDate(r.Date);
       if (!d) return;
       if (!attMap.has(d)) attMap.set(d, []);
@@ -1301,7 +1388,7 @@
 
     const leaveMap = new Map();
     (cloud().leaves || []).forEach(l => {
-      if (String(l.Emp_Code || "").toUpperCase() !== code || String(l.Status || "").toUpperCase() !== "APPROVED") return;
+      if (normEmpCodeSafe(l.Emp_Code) !== code || String(l.Status || "").trim().toUpperCase() !== "APPROVED") return;
       const f = normDate(l.From_Date || l.From);
       const t = normDate(l.To_Date || l.To || f);
       if (!f) return;
@@ -1325,7 +1412,9 @@
     const logs = maps.attMap.get(dateStr) || [];
     if (logs.length > 0) {
       const workMins = computeWorkMinutes(logs);
-      const hasOut = logs.some(r => String(r.Type || r.Action || "").toUpperCase().includes("OUT"));
+      const hasIn = logs.some(r => String(r.Type || r.Action || "").trim().toUpperCase().includes("IN"));
+      const hasOut = logs.some(r => String(r.Type || r.Action || "").trim().toUpperCase().includes("OUT"));
+      if (hasIn && !hasOut) return { code: "PD", label: "Pending", logs, workMins };
       if (hasOut && workMins > 0 && workMins < halfDayHrs * 60) return { code: "HD", label: "Half Day", logs, workMins };
       if (logs.some(isPunchLate)) return { code: "L", label: "Late", logs, workMins };
       return { code: "P", label: "Present", logs, workMins };
@@ -1348,45 +1437,91 @@
     const monthPrefix = `${year}-${String(month).padStart(2, "0")}`;
     const years = getAvailableYearsForUser(user.Emp_Code);
     const maps = buildEmpDayStatusMap(user.Emp_Code);
+    const s = getSettings();
+    const otMinMins = Math.max(0, Number(s.OT_MIN_EXTRA_MINS !== undefined && s.OT_MIN_EXTRA_MINS !== "" ? s.OT_MIN_EXTRA_MINS : 120));
 
     const daysInMonth = new Date(year, month, 0).getDate();
     const firstWeekday = new Date(year, month - 1, 1).getDay();
 
+    const myCodeNorm = normEmpCodeSafe(user.Emp_Code);
     const myMonthLogs = (cloud().attendance || []).filter(
-      r => String(r.Emp_Code || "").toUpperCase() === String(user.Emp_Code).toUpperCase() && normDate(r.Date).startsWith(monthPrefix)
+      r => normEmpCodeSafe(r.Emp_Code) === myCodeNorm && normDate(r.Date).startsWith(monthPrefix)
     );
 
-    let presentCount = 0, lateCount = 0, holCount = 0, approvedOT = 0, pendingOT = 0;
+    let presentCount = 0, pendingCount = 0, lateCount = 0, holCount = 0, approvedOT = 0, pendingOT = 0;
+    const presentDaysList = [];
+    const lateDaysList = [];
+    const holDaysList = [];
     for (let d = 1; d <= daysInMonth; d++) {
       const ds = `${monthPrefix}-${String(d).padStart(2, "0")}`;
       const st = getDayStatusForUser(ds, maps);
-      if (st.code === "P" || st.code === "L" || st.code === "HD") presentCount++;
-      if (st.code === "L") lateCount++;
-      if (st.code === "H") holCount++;
+      if (st.code === "P" || st.code === "L" || st.code === "HD" || st.code === "PD") {
+        presentCount++;
+        presentDaysList.push({ ds, st });
+      }
+      if (st.code === "PD") pendingCount++;
+      if (st.code === "L" || (st.logs && st.logs.some(isPunchLate))) {
+        if (st.code === "L") lateCount++;
+        if (st.logs && st.logs.some(isPunchLate)) lateDaysList.push({ ds, st });
+      }
+      if (st.code === "H") {
+        holCount++;
+        holDaysList.push({ ds, title: st.label });
+      }
     }
 
-    const otLogs = myMonthLogs.filter(r => parseFloat(r.OT_Hours || 0) > 0 || String(r.OT_Status || "").trim() !== "");
+    // Only show 2h+ qualified OT records
+    const otLogs = myMonthLogs.filter(r => {
+      const hrs = parseFloat(r.OT_Hours || 0) || 0;
+      const st = String(r.OT_Status || "").trim().toUpperCase();
+      return (hrs > 0 && hrs * 60 >= otMinMins) || st === "APPROVED" || st === "REJECTED";
+    });
     otLogs.forEach(r => {
       const hrs = parseFloat(r.OT_Hours || 0) || 0;
-      const st = String(r.OT_Status || "").toUpperCase();
+      const st = String(r.OT_Status || "").trim().toUpperCase();
       if (st === "APPROVED") approvedOT += hrs;
       else if (st === "PENDING") pendingOT += hrs;
     });
 
+    const activeKpi = EMP_STATE.calKpiView || "";
+    const kpiDetailHtml = (() => {
+      if (activeKpi === "present") {
+        return `<div class="card" id="empCalKpiPanel">
+          <div class="card-header"><span>✅ Present / Pending Days — ${esc(MONTH_NAMES[month - 1])} (${presentDaysList.length})</span><button type="button" class="btn btn-outline btn-sm" data-emp-kpi-close="1">✕ Close</button></div>
+          ${presentDaysList.length === 0 ? `<p style="color:#64748b;font-size:.82rem;margin:0;">No attendance days yet this month.</p>` : `<div class="table-wrap"><table style="min-width:100%;"><thead><tr><th>Date</th><th>Status</th><th>IN</th><th>OUT</th><th>Work Hrs</th></tr></thead><tbody>${presentDaysList.map(x => { const rw = buildOneRowSummary(x.st.logs); return `<tr data-emp-cal-date="${x.ds}" style="cursor:pointer;"><td><strong>${x.ds}</strong></td><td><span class="pill ${rw.statusClass}">${esc(rw.statusLabel)}</span></td><td>${esc(rw.firstIn ? rw.firstIn.Time : "—")}</td><td>${esc(rw.lastOut ? rw.lastOut.Time : "—")}</td><td>${esc(rw.dutyText)}</td></tr>`; }).join("")}</tbody></table></div>`}
+        </div>`;
+      }
+      if (activeKpi === "late") {
+        return `<div class="card" id="empCalKpiPanel">
+          <div class="card-header"><span>⏰ Late Arrivals — ${esc(MONTH_NAMES[month - 1])} (${lateDaysList.length})</span><button type="button" class="btn btn-outline btn-sm" data-emp-kpi-close="1">✕ Close</button></div>
+          ${lateDaysList.length === 0 ? `<p style="color:#16a34a;font-size:.82rem;font-weight:700;margin:0;">🎉 Zero late arrivals this month!</p>` : `<div class="table-wrap"><table style="min-width:100%;"><thead><tr><th>Date</th><th>IN Time</th><th>Timing</th><th>Status</th></tr></thead><tbody>${lateDaysList.map(x => { const rw = buildOneRowSummary(x.st.logs); return `<tr data-emp-cal-date="${x.ds}" style="cursor:pointer;"><td><strong>${x.ds}</strong></td><td>${esc(rw.firstIn ? rw.firstIn.Time : "—")}</td><td>${rw.inTimingHtml}</td><td><span class="pill ${rw.statusClass}">${esc(rw.statusLabel)}</span></td></tr>`; }).join("")}</tbody></table></div>`}
+        </div>`;
+      }
+      if (activeKpi === "holiday") {
+        return `<div class="card" id="empCalKpiPanel">
+          <div class="card-header"><span>🎉 Holidays in ${esc(MONTH_NAMES[month - 1])} (${holDaysList.length})</span><button type="button" class="btn btn-outline btn-sm" data-emp-kpi-close="1">✕ Close</button></div>
+          ${holDaysList.length === 0 ? `<p style="color:#64748b;font-size:.82rem;margin:0;">No holidays declared in ${esc(MONTH_NAMES[month - 1])}.</p>` : holDaysList.map(h => `<div style="padding:6px 0;border-bottom:1px dashed #e2e8f0;font-size:.84rem;"><strong>${esc(h.ds)}</strong> — ${esc(h.title)}</div>`).join("")}
+        </div>`;
+      }
+      return "";
+    })();
+
     let layerContent = "";
     if (EMP_STATE.calLayer === "monthly") {
       const cells = [];
-      for (let i = 0; i < firstWeekday; i++) cells.push(`<div class="emp-cal-cell est-F" style="cursor:default;"></div>`);
+      for (let i = 0; i < firstWeekday; i++) cells.push(`<div class="emp-cal-cell" style="visibility:hidden;border:none;background:transparent;cursor:default;"></div>`);
       for (let d = 1; d <= daysInMonth; d++) {
         const ds = `${monthPrefix}-${String(d).padStart(2, "0")}`;
         const st = getDayStatusForUser(ds, maps);
         const selCls = EMP_STATE.calSelectedDate === ds ? "selected" : "";
         const sub = st.workMins > 0 ? `${(st.workMins / 60).toFixed(1)}h` : st.code === "F" ? "" : st.label;
+        const badgeCode = st.code === "F" ? "" : st.code;
+        const pdStyle = st.code === "PD" ? "background:#fef3c7;border-color:#f59e0b;color:#92400e;" : "";
         cells.push(`
-          <div class="emp-cal-cell est-${st.code} ${selCls}" data-emp-cal-date="${ds}">
+          <div class="emp-cal-cell est-${st.code} ${selCls}" style="${pdStyle}" data-emp-cal-date="${ds}">
             <div style="display:flex;justify-content:space-between;font-size:.8rem;">
               <strong>${d}</strong>
-              <span style="font-size:.66rem;font-weight:800;">${esc(st.code)}</span>
+              <span style="font-size:.66rem;font-weight:800;">${esc(badgeCode)}</span>
             </div>
             <div style="font-size:.62rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(sub)}</div>
           </div>
@@ -1418,12 +1553,14 @@
                   </div>
                   <div class="table-wrap" id="empCalTblWrap">
                     <table>
-                      <thead><tr><th>IN Time</th><th>OUT Time</th><th>Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
+                      <thead><tr><th>Status</th><th>IN Time</th><th>OUT Time</th><th>IN Timing</th><th>OUT Timing</th><th>Work Hrs</th><th>OT (2h+)</th><th>GPS (m)</th><th>Photos</th></tr></thead>
                       <tbody>
                         <tr>
+                          <td style="white-space:nowrap;"><span class="pill ${row.statusClass}">${esc(row.statusLabel)}</span></td>
                           <td style="white-space:nowrap;"><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></td>
                           <td style="white-space:nowrap;"><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></td>
-                          <td style="white-space:nowrap;">${row.timingHtml}</td>
+                          <td style="white-space:nowrap;">${row.inTimingHtml}</td>
+                          <td style="white-space:nowrap;">${row.outTimingHtml}</td>
                           <td style="white-space:nowrap;"><strong>${esc(row.dutyText)}</strong></td>
                           <td style="white-space:nowrap;">${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"}</td>
                           <td style="font-size:.74rem;white-space:nowrap;">${esc(row.gpsText)}</td>
@@ -1435,14 +1572,15 @@
                 </div>
                 <div class="emp-summary-mobile">
                   <div class="emp-sum-grid">
+                    <div class="emp-sum-tile"><small>Status</small><span class="pill ${row.statusClass}">${esc(row.statusLabel)}</span></div>
+                    <div class="emp-sum-tile"><small>Work Hrs</small><strong>${esc(row.dutyText)}</strong></div>
                     <div class="emp-sum-tile"><small>IN Time</small><strong>${esc(row.firstIn ? row.firstIn.Time : "—")}</strong></div>
                     <div class="emp-sum-tile"><small>OUT Time</small><strong>${esc(row.lastOut ? row.lastOut.Time : "—")}</strong></div>
-                    <div class="emp-sum-tile"><small>Work Hrs</small><strong>${esc(row.dutyText)}</strong></div>
-                    <div class="emp-sum-tile"><small>OT (2h+)</small><strong>${row.otText !== "—" ? esc(row.otText) : "—"}</strong></div>
+                    <div class="emp-sum-tile"><small>IN Timing</small><div>${row.inTimingHtml}</div></div>
+                    <div class="emp-sum-tile"><small>OUT Timing</small><div>${row.outTimingHtml}</div></div>
                   </div>
                   <div class="emp-sum-meta">
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"><strong>Timing:</strong> ${row.timingHtml}</div>
-                    <div><strong>GPS:</strong> ${esc(row.gpsText)}</div>
+                    <div><strong>OT (2h+):</strong> ${row.otText !== "—" ? `<span class="pill pill-purple">${esc(row.otText)}</span>` : "—"} &nbsp;•&nbsp; <strong>GPS:</strong> ${esc(row.gpsText)}</div>
                     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><strong>Photos:</strong> ${row.photosHtml}</div>
                   </div>
                 </div>
@@ -1457,15 +1595,41 @@
             <span>📅 ${esc(MONTH_NAMES[month - 1])} ${year} Attendance Calendar</span>
             <button class="btn btn-outline btn-sm" id="empExpCsvBtn">⬇️ Export Month CSV</button>
           </div>
-          <div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:6px;">
-            🟢 P = Present | 🟠 L = Late | 🟡 HD = Half-Day | 🔵 LV = Leave | 🟣 H = Holiday | 🔴 A = Absent
+          <div style="font-size:0.73rem;color:var(--text-muted);margin-bottom:6px;line-height:1.5;">
+            🟢 P = Present | ⏳ PD = Pending OUT | 🟠 L = Late | 🟡 HD = Half-Day | 🔵 LV = Leave | 🟣 H = Holiday | ⚪ W = Weekend | 🔴 A = Absent
           </div>
           <div class="emp-cal-grid">
             ${WEEKDAYS.map(w => `<div class="cal-head">${w}</div>`).join("")}
             ${cells.join("")}
           </div>
         </div>
-        <div class="card">${dayDetailHtml}</div>
+        <div class="card" id="empCalDayDetailCard">${dayDetailHtml}</div>
+      `;
+    } else if (EMP_STATE.calLayer === "ot") {
+      layerContent = `
+        <div class="card" id="empCalOtCard">
+          <div class="card-header"><span>⏳ Overtime (OT) Sanction Log (${esc(MONTH_NAMES[month - 1])} ${year})</span><span class="pill pill-purple">Rule: 2h+ Extra Only</span></div>
+          ${
+            otLogs.length === 0
+              ? `<p style="color:#64748b;font-size:0.84rem;">No overtime records (2h+ extra) found for this month.</p>`
+              : `
+                <div class="table-wrap">
+                  <table style="min-width:100%;">
+                    <thead><tr><th>Date</th><th>OT Hours</th><th>Status</th><th>Remark</th></tr></thead>
+                    <tbody>
+                      ${otLogs
+                        .map(r => {
+                          const st = String(r.OT_Status || "PENDING").trim().toUpperCase();
+                          const pill = st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber";
+                          return `<tr><td>${esc(r.Date)}</td><td><strong>${esc(r.OT_Hours || 0)} hrs</strong></td><td><span class="pill ${pill}">${esc(st)}</span></td><td>${esc(r.Remark || "-")}</td></tr>`;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+          }
+        </div>
       `;
     } else {
       const yearCards = MONTH_NAMES.map((mName, mIdx) => {
@@ -1506,6 +1670,7 @@
       <div class="emp-layer-bar">
         <button class="emp-layer-btn ${EMP_STATE.calLayer === "monthly" ? "active" : ""}" data-emp-cal-layer="monthly">📅 Monthly Calendar</button>
         <button class="emp-layer-btn ${EMP_STATE.calLayer === "yearly" ? "active" : ""}" data-emp-cal-layer="yearly">🗓️ Full Year (${year})</button>
+        <button class="emp-layer-btn ${EMP_STATE.calLayer === "ot" ? "active" : ""}" data-emp-cal-layer="ot">⏳ OT Status (${otLogs.length})</button>
       </div>
 
       <div class="card">
@@ -1526,50 +1691,53 @@
       </div>
 
       <div class="stats-row">
-        <div class="stat-card" style="border-left-color:var(--green);"><h3>${presentCount}</h3><p>Present (${esc(MONTH_NAMES[month - 1])})</p></div>
-        <div class="stat-card" style="border-left-color:#f97316;"><h3>${lateCount}</h3><p>Late Days</p></div>
-        <div class="stat-card" style="border-left-color:var(--gold,#eab308);"><h3>${holCount}</h3><p>Holidays</p></div>
-        <div class="stat-card" style="border-left-color:var(--blue);"><h3>${approvedOT.toFixed(1)}h / ${pendingOT.toFixed(1)}h</h3><p>OT (Approved / Pending)</p></div>
+        <div class="stat-card" role="button" tabindex="0" data-emp-cal-kpi="present" style="border-left-color:var(--green);cursor:pointer;" title="Tap to view all Present/Pending days"><h3>${presentCount}</h3><p>Present${pendingCount > 0 ? ` (${pendingCount} Pending)` : ""} (${esc(MONTH_NAMES[month - 1])})</p><div style="font-size:.66rem;color:#15803d;font-weight:700;margin-top:3px;">View days →</div></div>
+        <div class="stat-card" role="button" tabindex="0" data-emp-cal-kpi="late" style="border-left-color:#f97316;cursor:pointer;" title="Tap to view Late days"><h3>${lateCount}</h3><p>Late Days</p><div style="font-size:.66rem;color:#c2410c;font-weight:700;margin-top:3px;">View late →</div></div>
+        <div class="stat-card" role="button" tabindex="0" data-emp-cal-kpi="holiday" style="border-left-color:var(--gold,#eab308);cursor:pointer;" title="Tap to view Holidays"><h3>${holCount}</h3><p>Holidays</p><div style="font-size:.66rem;color:#a16207;font-weight:700;margin-top:3px;">View holidays →</div></div>
+        <div class="stat-card" role="button" tabindex="0" data-emp-cal-kpi="ot" style="border-left-color:var(--blue);cursor:pointer;" title="Tap to open OT Status tab"><h3>${approvedOT.toFixed(1)}h / ${pendingOT.toFixed(1)}h</h3><p>OT (Approved / Pending)</p><div style="font-size:.66rem;color:#0369a1;font-weight:700;margin-top:3px;">Open OT tab →</div></div>
       </div>
 
+      ${kpiDetailHtml}
       ${layerContent}
-
-      <div class="card">
-        <div class="card-header"><span>⏳ Overtime (OT) Sanction Log (${esc(MONTH_NAMES[month - 1])} ${year})</span></div>
-        ${
-          otLogs.length === 0
-            ? `<p style="color:#64748b;font-size:0.84rem;">No overtime records found for this month.</p>`
-            : `
-              <div class="table-wrap">
-                <table style="min-width:100%;">
-                  <thead><tr><th>Date</th><th>OT Hours</th><th>Status</th><th>Remark</th></tr></thead>
-                  <tbody>
-                    ${otLogs
-                      .map(r => {
-                        const st = String(r.OT_Status || "PENDING").toUpperCase();
-                        const pill = st === "APPROVED" ? "pill-green" : st === "REJECTED" ? "pill-red" : "pill-amber";
-                        return `<tr><td>${esc(r.Date)}</td><td><strong>${esc(r.OT_Hours || 0)} hrs</strong></td><td><span class="pill ${pill}">${esc(st)}</span></td><td>${esc(r.Remark || "-")}</td></tr>`;
-                      })
-                      .join("")}
-                  </tbody>
-                </table>
-              </div>
-            `
-        }
-      </div>
     `;
 
     box.onclick = ev => {
+      const kpiEl = ev.target.closest("[data-emp-cal-kpi]");
+      if (kpiEl) {
+        const k = kpiEl.getAttribute("data-emp-cal-kpi");
+        if (k === "ot") {
+          EMP_STATE.calLayer = "ot";
+          EMP_STATE.calKpiView = "";
+        } else {
+          EMP_STATE.calKpiView = EMP_STATE.calKpiView === k ? "" : k;
+        }
+        renderEmpCalendarPage();
+        setTimeout(() => {
+          const targetId = k === "ot" ? "empCalOtCard" : "empCalKpiPanel";
+          document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 40);
+        return;
+      }
+      if (ev.target.closest("[data-emp-kpi-close]")) {
+        EMP_STATE.calKpiView = "";
+        renderEmpCalendarPage();
+        return;
+      }
       const lBtn = ev.target.closest("[data-emp-cal-layer]");
       if (lBtn) {
         EMP_STATE.calLayer = lBtn.getAttribute("data-emp-cal-layer");
+        EMP_STATE.calKpiView = "";
         renderEmpCalendarPage();
         return;
       }
       const dEl = ev.target.closest("[data-emp-cal-date]");
       if (dEl) {
         EMP_STATE.calSelectedDate = dEl.getAttribute("data-emp-cal-date");
+        EMP_STATE.calLayer = "monthly";
         renderEmpCalendarPage();
+        setTimeout(() => {
+          document.getElementById("empCalDayDetailCard")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }, 40);
         return;
       }
       const mEl = ev.target.closest("[data-emp-jump-month]");
