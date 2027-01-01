@@ -721,6 +721,19 @@
   // ------------------------------------------------------------------------
   // 0.3 ATTENDANCE CALCULATION, ANOMALIES & CALENDAR ENGINE
   // ------------------------------------------------------------------------
+  function getManualSourceInfo(row) {
+    if (!row) return null;
+    const src = String(row.Source || "").toUpperCase().trim();
+    const rem = String(row.Remark || "").toUpperCase();
+    if (src.includes("MISSED_PUNCH") || src.includes("CORRECTION") || rem.includes("MISSED PUNCH")) {
+      return { label: "Manual (Missed Punch)", level: "blue" };
+    }
+    if (src.includes("ADMIN_BACKFILL") || src.includes("ADMIN_MANUAL") || rem.includes("ADMIN BACKFILL")) {
+      return { label: "Manual (Admin)", level: "purple" };
+    }
+    return null;
+  }
+
   function isPunchLate(row) {
     const type = String(row.Type || row.Action || "").toUpperCase();
     if (!type.includes("IN")) return false;
@@ -736,11 +749,14 @@
     const flags = [];
     const s = getSettings();
     const maxRadius = Number(s.GPS_RADIUS || 40);
+    const manualInfo = getManualSourceInfo(row);
     const dist = parseFloat(row.GPS_Dist_m ?? row.Distance ?? "");
-    if (!Number.isNaN(dist) && s.GPS_RULE !== "OFF" && dist > maxRadius) {
+    if (!manualInfo && !Number.isNaN(dist) && s.GPS_RULE !== "OFF" && dist > maxRadius) {
       flags.push({ label: `Outside GPS (${Math.round(dist)}m > ${maxRadius}m)`, level: "danger" });
     }
-    if (s.SELFIE_RULE !== "OFF" && !safeUrl(row.Photo_URL)) {
+    if (manualInfo) {
+      flags.push({ label: manualInfo.label, level: manualInfo.level });
+    } else if (s.SELFIE_RULE !== "OFF" && !safeUrl(row.Photo_URL)) {
       flags.push({ label: "Missing Selfie", level: "warn" });
     }
     if (isPunchLate(row)) {
@@ -1054,11 +1070,15 @@
                       .map(g => {
                         const stClass = g.status === "Late"
                           ? "pill-red"
-                          : g.status === "Half Day"
+                          : g.status === "Pending"
                             ? "pill-amber"
-                            : g.status === "Absent"
-                              ? "pill-red"
-                              : "pill-green";
+                            : g.status === "Half Day"
+                              ? "pill-amber"
+                              : g.status === "Absent"
+                                ? "pill-red"
+                                : g.status === "On Leave" || g.status === "Holiday"
+                                  ? "pill-blue"
+                                  : "pill-green";
                         return `
                           <tr data-di-view="${esc(g.code)}" style="cursor:pointer;${g.status === "Absent" ? "background:#fef2f2;" : ""}" title="Click to inspect all punch attempts for ${esc(g.name)}">
                             <td><strong>${esc(g.code)}</strong></td>
@@ -1430,11 +1450,15 @@
                         .map(g => {
                           const stClass = g.status === "Late"
                             ? "pill-red"
-                            : g.status === "Half Day"
+                            : g.status === "Pending"
                               ? "pill-amber"
-                              : g.status === "Absent"
-                                ? "pill-red"
-                                : "pill-green";
+                              : g.status === "Half Day"
+                                ? "pill-amber"
+                                : g.status === "Absent"
+                                  ? "pill-red"
+                                  : g.status === "On Leave" || g.status === "Holiday"
+                                    ? "pill-blue"
+                                    : "pill-green";
                           return `
                             <tr data-di-view="${esc(g.code)}" style="cursor:pointer;" title="Click to inspect IN/OUT selfies & all punch attempts for ${esc(g.name)}">
                               <td><a href="javascript:void(0)" data-dash-staff="${esc(g.code)}" style="color:var(--navy);font-weight:900;text-decoration:underline;text-decoration-color:rgba(185,28,28,0.3);">${esc(g.code)}</a></td>
@@ -2219,16 +2243,19 @@
       const dayHrs = workMins > 0 ? formatWorkHrsText(workMins) : "—";
       const otText = otMins > 0 ? `+${formatWorkHrsText(otMins)}` : "—";
 
-      const isLate = Boolean(firstValidIn && isPunchLate(firstValidIn.time));
+      const isLate = Boolean(firstValidIn && isPunchLate(firstValidIn.raw));
       const isHalf = Boolean(firstValidIn && lastValidOut && workMins > 0 && workMins < halfDayHrs * 60);
       const hasApprovedLeave = idxForDay.leaveByDateEmp && idxForDay.leaveByDateEmp.has(`${dateStr}|${bucket.code}`);
+      // Until OUT punch is recorded, show "Pending" — show final Present / Late / Half Day only after OUT!
       const status = !firstValidIn && !lastValidOut
         ? (isHolDay ? "Holiday" : hasApprovedLeave ? "On Leave" : isWkndDay ? "Weekend" : "Absent")
-        : isHalf
-          ? "Half Day"
-          : isLate
-            ? "Late"
-            : "Present";
+        : !lastValidOut
+          ? "Pending"
+          : isHalf
+            ? "Half Day"
+            : isLate
+              ? "Late"
+              : "Present";
 
       // Combined Timing column (passes firstValidIn.time so OUT checks 2h+ rule against working hours!)
       const timingParts = [];
@@ -2259,10 +2286,12 @@
         const r = it.raw;
         const d = Number(r.GPS_Dist_m ?? r.Distance);
         const rem = String(r.Remark || "");
+        const mInfo = getManualSourceInfo(r);
         const reasons = [];
         if (i > 0) reasons.push("Duplicate IN");
-        if (!Number.isNaN(d) && d > maxRadius) reasons.push(`Outside GPS (${d}m)`);
-        if (selfieRequired && !r.Photo_URL) reasons.push("Missing Selfie");
+        if (mInfo) reasons.push(mInfo.label);
+        if (!mInfo && !Number.isNaN(d) && d > maxRadius) reasons.push(`Outside GPS (${d}m)`);
+        if (!mInfo && selfieRequired && !r.Photo_URL) reasons.push("Missing Selfie");
         if (rem.includes("FACE_PENDING_APPROVAL")) reasons.push("Face Pending Approval");
         else if (rem.includes("FACE_REJECTED_BY_ADMIN")) reasons.push("Face Rejected");
         attempts.push({
@@ -2279,11 +2308,13 @@
         const r = it.raw;
         const d = Number(r.GPS_Dist_m ?? r.Distance);
         const rem = String(r.Remark || "");
+        const mInfo = getManualSourceInfo(r);
         const isLast = i === outs.length - 1;
         const reasons = [];
         if (!isLast) reasons.push("Earlier duplicate OUT");
-        if (!Number.isNaN(d) && d > maxRadius) reasons.push(`Outside GPS (${d}m)`);
-        if (selfieRequired && !r.Photo_URL) reasons.push("Missing Selfie");
+        if (mInfo) reasons.push(mInfo.label);
+        if (!mInfo && !Number.isNaN(d) && d > maxRadius) reasons.push(`Outside GPS (${d}m)`);
+        if (!mInfo && selfieRequired && !r.Photo_URL) reasons.push("Missing Selfie");
         if (rem.includes("FACE_PENDING_APPROVAL")) reasons.push("Face Pending Approval");
         else if (rem.includes("FACE_REJECTED_BY_ADMIN")) reasons.push("Face Rejected");
         attempts.push({
@@ -2317,14 +2348,18 @@
       let hasMissingSelfie = false;
       let hasOutsideGps = false;
       let hasFacePending = false;
+      let manualLabel = "";
       bucket.rawLogs.forEach(r => {
+        const mInfo = getManualSourceInfo(r);
+        if (mInfo && !manualLabel) manualLabel = mInfo.label;
         const d = Number(r.GPS_Dist_m ?? r.Distance);
-        if (!Number.isNaN(d) && d > maxRadius) hasOutsideGps = true;
-        if (selfieRequired && !r.Photo_URL) hasMissingSelfie = true;
+        if (!mInfo && !Number.isNaN(d) && d > maxRadius) hasOutsideGps = true;
+        if (!mInfo && selfieRequired && !r.Photo_URL) hasMissingSelfie = true;
         if (String(r.Remark || "").includes("FACE_PENDING_APPROVAL")) hasFacePending = true;
       });
       if (hasOutsideGps) { badgeList.push(`<span class="adm-badge-danger">Outside GPS</span>`); flagCount++; }
       if (hasFacePending) { badgeList.push(`<span class="adm-badge-warn">Face Pending</span>`); flagCount++; }
+      if (manualLabel) { badgeList.push(`<span class="pill ${manualLabel.includes("Admin") ? "pill-purple" : "pill-blue"}">${esc(manualLabel)}</span>`); }
       if (hasMissingSelfie) { badgeList.push(`<span class="adm-badge-warn">Missing Selfie</span>`); flagCount++; }
       if (dupCount > 0) badgeList.push(`<span class="adm-badge-warn">Duplicate (+${dupCount})</span>`);
       if (bucket.failedLogs.length > 0) badgeList.push(`<span class="adm-badge-danger">Failed (${bucket.failedLogs.length})</span>`);
