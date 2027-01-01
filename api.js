@@ -484,7 +484,7 @@
     }
 
     try {
-      beginNetFeedback("Saving...");
+      beginNetFeedback("Verifying...");
       const result = await sendPostRequest(enriched);
       if (!result.ok) {
         return { ok: false, offline: false, error: result.error || "SERVER_ERROR" };

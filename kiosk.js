@@ -46,8 +46,13 @@
     qrScanTimer: null,
     qrCooldownUntil: 0,
     qrLastGps: null,
+    qrLastGpsAt: 0,
     qrDetector: null,
-    qrBusy: false
+    qrBusy: false,
+    facingMode: (() => {
+      try { return localStorage.getItem("UPASTHITI_KIOSK_CAM_MODE") === "environment" ? "environment" : "user"; } catch (_) { return "user"; }
+    })(),
+    jsQrLoading: null
   };
 
   // ------------------------------------------------------------------------
@@ -192,6 +197,10 @@
     if (typeof global.showPage === "function") global.showPage("kiosk");
     startKioskClock();
     startKioskCamera();
+    // Safe speedup: pre-warm AI face model immediately on Kiosk launch
+    if (typeof global.preloadFaceApiModels === "function") {
+      try { global.preloadFaceApiModels(); } catch (_) {}
+    }
     if (navigator.onLine && typeof global.syncAllData === "function") {
       try { global.syncAllData(false); } catch (_) {}
     }
@@ -253,11 +262,10 @@
       ? `🟢 Terminal Live${qCount > 0 ? ` • ${qCount} Queued` : ""}`
       : `📴 Offline Mode${qCount > 0 ? ` • ${qCount} Queued` : ""}`;
 
-    const qrRadius = getKioskRadiusMeters();
     const navHtml = `
       <div class="kiosk-nav">
         <button class="kiosk-nav-btn ${tab === "punch" ? "active" : ""}" data-kiosk-tab="punch">⚡ PIN Punch</button>
-        <button class="kiosk-nav-btn ${tab === "qr" ? "active" : ""}" data-kiosk-tab="qr">📷 QR + Face (${qrRadius}m)</button>
+        <button class="kiosk-nav-btn ${tab === "qr" ? "active" : ""}" data-kiosk-tab="qr">📷 QR + Face</button>
         <button class="kiosk-nav-btn ${tab === "self" ? "active" : ""}" data-kiosk-tab="self">👤 My Status</button>
         <button class="kiosk-nav-btn ${tab === "feed" ? "active" : ""}" data-kiosk-tab="feed">🕒 Today's Feed</button>
         <button class="kiosk-nav-btn ${tab === "info" ? "active" : ""}" data-kiosk-tab="info">🎉 Holidays</button>
@@ -330,8 +338,9 @@
           <video id="kioskVideo" class="camera-frame kiosk-video-compact" autoplay playsinline muted style="max-width:260px;border:3px solid #06b6d4;border-radius:18px;display:block;"></video>
           <div class="kiosk-face-guide"></div>
           <div style="margin-top:5px;display:flex;justify-content:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-dark btn-sm" id="kioskCamFlipBtn">${KIOSK_STATE.facingMode === "environment" ? "🤳 Front Cam" : "📷 Back Cam"}</button>
             <button type="button" class="btn btn-outline btn-sm" id="qrGpsRecheckBtn">📡 Recheck ${qrRadius}m GPS</button>
-            <button type="button" class="btn btn-outline btn-sm" id="kioskCamRetryBtn">🔄 Restart Cam</button>
+            <button type="button" class="btn btn-outline btn-sm" id="kioskCamRetryBtn">🔄 Restart</button>
           </div>
         </div>
 
@@ -359,14 +368,19 @@
     }
   }
 
-  async function verifyQr20mGps(announce = true) {
+  async function verifyQr20mGps(announce = true, forceFresh = false) {
     const qrRadius = getKioskRadiusMeters();
     const bar = document.getElementById("qrGpsStatusBar");
+    // Fast path: reuse verified campus GPS reading within 30 seconds for rapid staff queue!
+    if (!forceFresh && KIOSK_STATE.qrLastGps && KIOSK_STATE.qrLastGps.allowed && Date.now() - (KIOSK_STATE.qrLastGpsAt || 0) < 30000) {
+      return KIOSK_STATE.qrLastGps;
+    }
     if (typeof global.verifyCampusFence !== "function") {
       return { allowed: true, distance: 0, coords: "NO_GPS_HELPER", maxRadius: qrRadius };
     }
     const fence = await global.verifyCampusFence(qrRadius);
     KIOSK_STATE.qrLastGps = fence;
+    KIOSK_STATE.qrLastGpsAt = Date.now();
     if (bar) {
       if (fence.allowed) {
         bar.style.background = "#dcfce7";
@@ -381,7 +395,8 @@
         bar.style.borderColor = "#dc2626";
         bar.style.color = "#991b1b";
         const dTxt = fence.distance >= 0 ? `${fence.distance}m away` : "GPS unavailable";
-        bar.textContent = `❌ OUTSIDE ${qrRadius}m ZONE (${dTxt}) — Punch blocked! Move inside ${qrRadius}m.`;
+        const vpnHint = fence.distance > 5000 ? " (Desktop IP/VPN? Use mobile GPS)" : "";
+        bar.textContent = `❌ OUTSIDE ${qrRadius}m ZONE (${dTxt})${vpnHint} — Punch blocked!`;
         if (announce && typeof global.speakOutOfFenceAlert === "function") {
           global.speakOutOfFenceAlert(fence.distance, qrRadius);
         }
@@ -390,9 +405,23 @@
     return fence;
   }
 
+  function loadJsQrFallback() {
+    if (global.jsQR) return Promise.resolve(true);
+    if (KIOSK_STATE.jsQrLoading) return KIOSK_STATE.jsQrLoading;
+    KIOSK_STATE.jsQrLoading = new Promise(resolve => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js";
+      s.async = true;
+      s.onload = () => resolve(Boolean(global.jsQR));
+      s.onerror = () => resolve(false);
+      document.head.appendChild(s);
+    });
+    return KIOSK_STATE.jsQrLoading;
+  }
+
   async function startQrRapidSession() {
     stopQrScannerLoop();
-    await verifyQr20mGps(true);
+    await verifyQr20mGps(true, true);
     if (!KIOSK_STATE.camStream) await startKioskCamera();
 
     if ("BarcodeDetector" in global) {
@@ -405,20 +434,44 @@
       }
     }
 
+    // Fallback to jsQR for iPhone Safari, Windows Chrome/Edge, and Firefox!
+    let useJsQr = false;
     if (!KIOSK_STATE.qrDetector) {
       const st = document.getElementById("qrScanStatus");
-      if (st) st.textContent = "Camera QR auto-scan unsupported in this browser — enter Employee Code below for instant Face Punch.";
-      return;
+      if (st) st.textContent = "Loading universal QR scanner...";
+      useJsQr = await loadJsQrFallback();
+      if (st) {
+        st.textContent = useJsQr
+          ? "📷 Hold staff QR badge in front of camera (or enter code below)"
+          : "Enter Employee Code below for instant Face Punch.";
+      }
+      if (!useJsQr) return;
     }
+
+    const qrCanvas = document.createElement("canvas");
+    const qrCtx = qrCanvas.getContext("2d", { willReadFrequently: true });
 
     KIOSK_STATE.qrScanTimer = setInterval(async () => {
       if (KIOSK_STATE.activeTab !== "qr" || KIOSK_STATE.qrBusy || Date.now() < KIOSK_STATE.qrCooldownUntil) return;
       const video = document.getElementById("kioskVideo");
       if (!video || video.readyState < 2 || !video.videoWidth) return;
       try {
-        const codes = await KIOSK_STATE.qrDetector.detect(video);
-        if (codes && codes.length > 0 && codes[0].rawValue) {
-          const raw = String(codes[0].rawValue).trim().toUpperCase();
+        let rawVal = "";
+        if (KIOSK_STATE.qrDetector) {
+          const codes = await KIOSK_STATE.qrDetector.detect(video);
+          if (codes && codes.length > 0 && codes[0].rawValue) rawVal = String(codes[0].rawValue);
+        } else if (global.jsQR && qrCtx) {
+          const w = 320;
+          const h = Math.max(180, Math.round((video.videoHeight / video.videoWidth) * w));
+          qrCanvas.width = w;
+          qrCanvas.height = h;
+          qrCtx.drawImage(video, 0, 0, w, h);
+          const img = qrCtx.getImageData(0, 0, w, h);
+          const hit = global.jsQR(img.data, w, h, { inversionAttempts: "dontInvert" });
+          if (hit && hit.data) rawVal = String(hit.data);
+        }
+        if (rawVal) {
+          const raw = rawVal.trim().toUpperCase();
           const empCode = raw.startsWith("GURUKUL:") ? raw.replace("GURUKUL:", "").trim() : raw;
           if (empCode) await processRapidQrFacePunch(empCode);
         }
@@ -516,16 +569,8 @@
           return;
         }
       }
-      // 0. STRICT ONCE-PER-DAY CHECK before even capturing photo!
-      let punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
-      if (punchType === "IN" && navigator.onLine && typeof global.syncAllData === "function") {
-        // Quick guard: ensure another phone didn't already record IN today
-        try {
-          setSt("#2563eb", `🔄 Checking today's record for ${emp.Full_Name}...`);
-          await global.syncAllData(false);
-          punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
-        } catch (_) {}
-      }
+      // 0. STRICT ONCE-PER-DAY CHECK (instant local cache check — server also strictly enforces!)
+      const punchType = detectNextPunchTypeForEmp(emp.Emp_Code);
       if (punchType === "COMPLETE") {
         const stToday = getEmpTodayStatusKiosk(emp.Emp_Code);
         setSt("#15803d", `✅ ${emp.Full_Name} already completed attendance today (IN ${stToday.inLog.Time} → OUT ${stToday.outLog.Time}).`);
@@ -564,7 +609,7 @@
       const stamp = `QR • ${emp.Emp_Code} • ${today} ${nowTime} • ${fence.distance}m`;
       // Capture RAW unwatermarked frame FIRST for real AI 128D face matching
       const rawSelfieBase64 = typeof global.captureVideoSelfie === "function" ? global.captureVideoSelfie(video, 480, 0.85, "") : "";
-      const selfieBase64 = typeof global.captureVideoSelfie === "function" ? global.captureVideoSelfie(video, 320, 0.68, stamp) : "";
+      const selfieBase64 = typeof global.captureVideoSelfie === "function" ? global.captureVideoSelfie(video, 300, 0.62, stamp) : "";
 
       // 3. Real AI Face Match + Liveness (cross-device cache + safe Pending Admin Approval fallback!)
       const sCfg = cloud().settings || {};
@@ -610,8 +655,8 @@
         source: "QR_KIOSK"
       };
 
-      // 4. Wait for server confirmation BEFORE announcing Punch Done!
-      setSt("#2563eb", `⏳ Confirming ${punchType} punch for ${emp.Full_Name}...`);
+      // 4. Wait for server verification BEFORE announcing Punch Done!
+      setSt("#2563eb", `⏳ Verifying ${punchType} punch for ${emp.Full_Name}...`);
       const res = typeof global.postCloud === "function"
         ? await global.postCloud(payload, `QR_${emp.Emp_Code}_${punchType}_${today}`)
         : { ok: false, error: "postCloud API unavailable" };
@@ -678,7 +723,8 @@
             <span id="kioskCamBadge" class="pill ${KIOSK_STATE.cameraReady ? "pill-green" : "pill-amber"}" style="font-size:0.68rem;">
               ${KIOSK_STATE.cameraReady ? "📸 Camera Ready" : "⏳ Starting Camera..."}
             </span>
-            <button type="button" class="btn btn-outline btn-sm" id="kioskCamRetryBtn">🔄 Restart Cam</button>
+            <button type="button" class="btn btn-dark btn-sm" id="kioskCamFlipBtn">${KIOSK_STATE.facingMode === "environment" ? "🤳 Front Cam" : "📷 Back Cam"}</button>
+            <button type="button" class="btn btn-outline btn-sm" id="kioskCamRetryBtn">🔄 Restart</button>
           </div>
         </div>
 
@@ -957,6 +1003,7 @@
     bind("kioskAdminExitBtn", "click", exitKioskWithAdminPin);
     bind("kioskDiagExitBtn", "click", exitKioskWithAdminPin);
     bind("kioskCamRetryBtn", "click", startKioskCamera);
+    bind("kioskCamFlipBtn", "click", flipKioskCamera);
     bind("kioskTogglePinBtn", "click", () => {
       const inp = document.getElementById("kioskPin");
       if (inp) inp.type = inp.type === "password" ? "text" : "password";
@@ -998,7 +1045,7 @@
     bind("kioskDiagSyncBtn", "click", () => {
       if (typeof global.syncAllData === "function") global.syncAllData(true);
     });
-    bind("qrGpsRecheckBtn", "click", () => verifyQr20mGps(true));
+    bind("qrGpsRecheckBtn", "click", () => verifyQr20mGps(true, true));
     bind("qrManualPunchBtn", "click", () => {
       const val = document.getElementById("qrManualCode")?.value || "";
       if (val.trim()) processRapidQrFacePunch(val.trim());
@@ -1089,7 +1136,19 @@
     if (video.srcObject !== KIOSK_STATE.camStream) {
       video.srcObject = KIOSK_STATE.camStream;
     }
+    // Never mirror rear camera so printed QR badges read naturally!
+    video.style.transform = KIOSK_STATE.facingMode === "environment" ? "none" : "scaleX(-1)";
     video.play().catch(() => {});
+  }
+
+  async function flipKioskCamera() {
+    KIOSK_STATE.facingMode = KIOSK_STATE.facingMode === "environment" ? "user" : "environment";
+    try { localStorage.setItem("UPASTHITI_KIOSK_CAM_MODE", KIOSK_STATE.facingMode); } catch (_) {}
+    const flipBtn = document.getElementById("kioskCamFlipBtn");
+    if (flipBtn) {
+      flipBtn.textContent = KIOSK_STATE.facingMode === "environment" ? "🤳 Front Cam" : "📷 Back Cam";
+    }
+    await startKioskCamera();
   }
 
   async function startKioskCamera() {
@@ -1115,7 +1174,7 @@
         KIOSK_STATE.camStream.getTracks().forEach(t => t.stop());
       }
       KIOSK_STATE.camStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "user" }, width: { ideal: 480 }, height: { ideal: 480 } },
+        video: { facingMode: { ideal: KIOSK_STATE.facingMode || "user" }, width: { ideal: 480 }, height: { ideal: 480 } },
         audio: false
       });
       KIOSK_STATE.cameraReady = true;
@@ -1386,7 +1445,7 @@
 
     // Wait for server confirmation BEFORE showing "Punch Done!"
     KIOSK_STATE.isSubmitting = true;
-    setMsg("var(--blue)", `⏳ Confirming ${punchType} punch...`);
+    setMsg("var(--blue)", `⏳ Verifying ${punchType} punch...`);
     try {
       const uniqueLock = `KIOSK_${emp.Emp_Code}_${punchType}_${today}`;
       const res = typeof global.postCloud === "function"
